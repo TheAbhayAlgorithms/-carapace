@@ -15,7 +15,7 @@ from carapace.ast import (
     UntilClause,
     WhileClause,
 )
-from carapace.parser import parse
+from carapace.parser import ParseError, parse
 
 
 class TestParserSimpleCommands(unittest.TestCase):
@@ -121,6 +121,24 @@ class TestParserCompoundCommands(unittest.TestCase):
         assert isinstance(fn_node, FunctionDef)
         self.assertEqual(fn_node.name, "greet")
         self.assertIsInstance(fn_node.body, Group)
+
+
+class TestParserSyntaxErrors(unittest.TestCase):
+    """Test precise ParseError line and column reporting."""
+
+    def test_missing_closing_delimiters_report_line_and_column(self) -> None:
+        """Verify unclosed subshell, group, if, and redirect target raise ParseError."""
+        cases = [
+            ("(echo a", 1, 8),
+            ("{ echo a;", 1, 10),
+            ("if true; then echo a", 1, 21),
+            ("echo >", 1, 7),
+            ("echo a |\n", 2, 1),
+        ]
+        for src, exp_line, exp_col in cases:
+            with self.assertRaises(ParseError, msg=src) as ctx:
+                parse(src)
+            self.assertEqual((ctx.exception.line, ctx.exception.column), (exp_line, exp_col), src)
 
 
 if __name__ == "__main__":
