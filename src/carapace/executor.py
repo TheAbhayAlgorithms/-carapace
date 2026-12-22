@@ -219,7 +219,7 @@ class Executor:
         self._in_child = in_child
         self._in_condition = False
         self._func_depth = 0
-        self.max_function_depth = 200
+        self.max_function_depth = 100
 
     def wait_foreground_job(self, job: Job) -> int:
         """Give terminal to job, wait with WUNTRACED, and reclaim terminal."""
