@@ -54,3 +54,11 @@ New terms introduced in each phase are appended here in plain language.
 - **Regular Builtin**: A builtin (`cd`, `pwd`, `echo`, `printf`, `read`, `test`, `[`, `type`, `command`, `hash`, `alias`, `unalias`, `history`, `source`, `wait`, `kill`, `umask`, `getopts`, `true`, `false`, `help`, `explain`) that can be shadowed by shell functions.
 - **CDPATH**: A colon-separated search path used by `cd` when given a relative directory name not starting with `.`.
 - **getopts**: A POSIX builtin for parsing short command-line flags (`-a`, `-b val`) in shell scripts using `OPTIND` and `OPTARG`.
+
+## Phase 7: Pipes and Redirections
+
+- **File Descriptor (`fd`)**: A small non-negative integer (`0` = stdin, `1` = stdout, `2` = stderr) representing an open file or pipe in a process.
+- **`dup2`**: A system call that makes one file descriptor point to the same open file or pipe as another (for example, `2>&1` points fd `2` at fd `1`).
+- **`noclobber` (`set -C`)**: A safety option that prevents `>` from accidentally overwriting an existing regular file (`O_EXCL`).
+- **`pipefail`**: A shell option where a pipeline fails with the exit status of the rightmost non-zero command instead of only the last command.
+- **`SIGPIPE`**: A signal sent to a writer when the downstream reader closes its end of a pipe early (such as `yes | head -n 3`).
