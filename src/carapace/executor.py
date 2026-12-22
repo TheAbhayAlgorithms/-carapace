@@ -312,11 +312,80 @@ class Executor:
             return self.execute_subshell(node)
         raise NotImplementedError(f"Execution for {type(node).__name__} not yet implemented")
 
+    def _run_pipeline_stage_child(self, node: CommandNode) -> int:
+        """Execute a single pipeline stage inside an already-forked child process."""
+        if isinstance(node, SimpleCommand) and node.words:
+            exe_name = node.words[0]
+            if lookup_builtin(exe_name) is None:
+                exe_path, err_status = resolve_executable(exe_name, self.state, stderr=self.stderr)
+                if exe_path is None:
+                    return err_status
+                overrides = {a.name: a.value for a in node.assignments}
+                env = self.state.export_env(overrides=overrides)
+                try:
+                    with SavedFds() as saved:
+                        apply_redirects(
+                            node.redirects,
+                            saved,
+                            noclobber=self._noclobber_enabled(),
+                            cwd=self.state.cwd,
+                        )
+                        os.chdir(self.state.cwd)
+                        os.execve(exe_path, list(node.words), env)
+                except (RedirectError, OSError) as exc:
+                    print(f"carapace: {sanitize_display(str(exc))}", file=self.stderr)
+                    return 126
+        sub_exec = Executor(
+            self.state.clone_for_subshell(),
+            stdin=sys.stdin,
+            stdout=sys.stdout,
+            stderr=sys.stderr,
+        )
+        return sub_exec.execute_node(node)
+
     def execute_pipeline(self, pipe: Pipeline) -> int:
-        """Execute a Pipeline and apply ! negation if set."""
-        status = 0
-        for cmd in pipe.commands:
-            status = self.execute_node(cmd)
+        """Execute a single- or multi-stage Pipeline and apply ! negation if set."""
+        if len(pipe.commands) == 1:
+            status = self.execute_node(pipe.commands[0])
+        else:
+            prev_read: int | None = None
+            pids: list[int] = []
+            last_idx = len(pipe.commands) - 1
+            for idx, stage in enumerate(pipe.commands):
+                next_read: int | None = None
+                next_write: int | None = None
+                if idx < last_idx:
+                    next_read, next_write = os.pipe()
+                    set_cloexec(next_read)
+                    set_cloexec(next_write)
+
+                pid = os.fork()
+                if pid == 0:
+                    try:
+                        _restore_child_signals()
+                        if prev_read is not None:
+                            os.dup2(prev_read, 0)
+                            os.close(prev_read)
+                        if next_write is not None:
+                            os.dup2(next_write, 1)
+                            os.close(next_write)
+                        if next_read is not None:
+                            os.close(next_read)
+                        os._exit(self._run_pipeline_stage_child(stage))
+                    except BaseException:
+                        os._exit(1)
+
+                pids.append(pid)
+                if prev_read is not None:
+                    os.close(prev_read)
+                if next_write is not None:
+                    os.close(next_write)
+                prev_read = next_read
+
+            statuses = [wait_for_child(p) for p in pids]
+            reap_children()
+            status = statuses[-1] if statuses else 0
+
         if pipe.negated:
             status = 1 if status == 0 else 0
         self.state.last_status = status
