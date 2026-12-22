@@ -186,7 +186,14 @@ class _ArithParser:
         kind, text = self._peek()
         if kind == "NUM":
             self._advance()
-            return int(text, 0)
+            if text.startswith(("0x", "0X")):
+                return int(text, 16)
+            if text.startswith("0") and len(text) > 1:
+                try:
+                    return int(text, 8)
+                except ValueError as exc:
+                    raise ExpansionError(f"invalid octal literal {text!r}") from exc
+            return int(text, 10)
         if kind == "IDENT":
             self._advance()
             raw = self.state.get(text, "0") or "0"
