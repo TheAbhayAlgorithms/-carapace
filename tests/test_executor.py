@@ -8,6 +8,7 @@ import unittest
 
 from carapace.ast import SimpleCommand
 from carapace.executor import Executor, resolve_executable
+from carapace.parser import parse
 from carapace.variables import ShellState
 from tests.sandbox import Sandbox
 
@@ -64,6 +65,50 @@ class TestExecutorBasics(unittest.TestCase):
             self.assertNotEqual(false_status, 0)
             self.assertEqual(state.get("?"), str(false_status))
             self.assertEqual(os.getcwd() != "", True)
+
+
+class TestExecutorListsAndSubshells(unittest.TestCase):
+    """Verify assignments, logical lists, negation, groups, and subshells."""
+
+    def test_bare_assignment_persists_and_prefix_assignment_is_temporary(self) -> None:
+        """Verify X=1 persists in ShellState while Y=2 cmd does not."""
+        with Sandbox() as sb:
+            state = ShellState(env=sb.env)
+            state.cwd = str(sb.work)
+            exe = Executor(state, stderr=io.StringIO())
+            exe.execute(parse("X=1; Y=2 true"))
+            self.assertEqual(state.get("X"), "1")
+            self.assertIsNone(state.get("Y"))
+
+    def test_negation_and_short_circuit_and_or(self) -> None:
+        """Verify ! inverts status and &&/|| short-circuit correctly."""
+        with Sandbox() as sb:
+            state = ShellState(env=sb.env)
+            state.cwd = str(sb.work)
+            exe = Executor(state, stderr=io.StringIO())
+            a_file = sb.work / "a.txt"
+            b_file = sb.work / "b.txt"
+            status = exe.execute(
+                parse(f"! false && touch {a_file} || touch {b_file}")
+            )
+            self.assertEqual(status, 0)
+            self.assertTrue(a_file.exists())
+            self.assertFalse(b_file.exists())
+
+    def test_group_shares_state_and_subshell_isolates_state(self) -> None:
+        """Verify { ...; } mutates parent ShellState while ( ... ) isolates it."""
+        with Sandbox() as sb:
+            state = ShellState(env=sb.env)
+            state.cwd = str(sb.work)
+            exe = Executor(state, stderr=io.StringIO())
+            exe.execute(parse("{ IN_GROUP=yes; }"))
+            self.assertEqual(state.get("IN_GROUP"), "yes")
+
+            sub_file = sb.work / "sub.txt"
+            status = exe.execute(parse(f"( IN_SUB=yes; touch {sub_file} )"))
+            self.assertEqual(status, 0)
+            self.assertTrue(sub_file.exists())
+            self.assertIsNone(state.get("IN_SUB"))
 
 
 if __name__ == "__main__":
