@@ -106,8 +106,24 @@ def run_repl(
             buffer = ""
             continue
         except ParseError as exc:
+            msg = str(exc)
+            if any(
+                marker in msg
+                for marker in (
+                    "expected 'fi'",
+                    "expected 'done'",
+                    "expected 'esac'",
+                    "expected '}'",
+                    "expected ')'",
+                    "expected 'then'",
+                    "expected 'do'",
+                    "expected ';;'",
+                    "expected command after",
+                )
+            ):
+                continue
             print(
-                f"carapace: syntax error: {sanitize_display(str(exc))}",
+                f"carapace: syntax error: {sanitize_display(msg)}",
                 file=err_stream,
             )
             exec_engine.state.last_status = 2
