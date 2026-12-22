@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import signal
 import sys
@@ -587,6 +588,39 @@ class Executor:
 
         return self._run_loop_with_redirects(node.redirects, _run)
 
+    def execute_case(self, node: CaseClause) -> int:
+        """Execute a CaseClause (case word in ... esac) using fnmatch pattern matching."""
+        def _run() -> int:
+            try:
+                word_val = expand_scalar(
+                    node.word,
+                    self.state,
+                    cmd_runner=self._run_subshell_text,
+                )
+            except ExpansionError as exc:
+                print(f"carapace: {sanitize_display(str(exc))}", file=self.stderr)
+                self.state.last_status = 1
+                return 1
+
+            for item in node.items:
+                for raw_pat in item.patterns:
+                    try:
+                        pat_val = expand_scalar(
+                            raw_pat,
+                            self.state,
+                            cmd_runner=self._run_subshell_text,
+                        )
+                    except ExpansionError as exc:
+                        print(f"carapace: {sanitize_display(str(exc))}", file=self.stderr)
+                        self.state.last_status = 1
+                        return 1
+                    if fnmatch.fnmatchcase(word_val, pat_val):
+                        return self.execute(item.body)
+            self.state.last_status = 0
+            return 0
+
+        return self._run_loop_with_redirects(node.redirects, _run)
+
     def execute_node(self, node: CommandNode) -> int:
         """Execute a single AST CommandNode."""
         if isinstance(node, SimpleCommand):
@@ -601,6 +635,8 @@ class Executor:
             return self.execute_while_until(node)
         if isinstance(node, ForClause):
             return self.execute_for(node)
+        if isinstance(node, CaseClause):
+            return self.execute_case(node)
         raise NotImplementedError(f"Execution for {type(node).__name__} not yet implemented")
 
     def _run_pipeline_stage_child(self, node: CommandNode) -> int:
