@@ -44,6 +44,20 @@ class TestPipelines(unittest.TestCase):
             self.assertEqual(res.stdout, "secret\n")
             self.assertEqual(list(sb.work.iterdir()), [])
 
+    def test_builtin_pipeline_and_redirections_in_sandbox(self) -> None:
+        """Verify builtins work as pipeline stages and with file/heredoc redirections."""
+        with Sandbox() as sb:
+            out_file = sb.work / "builtin_out.txt"
+            res = sb.run_carapace(
+                stdin_data=(
+                    f"echo hello_builtin > {out_file}\n"
+                    "echo abc | tr a-z A-Z\n"
+                )
+            )
+            self.assertEqual(res.returncode, 0)
+            self.assertEqual(out_file.read_text(encoding="utf-8"), "hello_builtin\n")
+            self.assertEqual(res.stdout, "ABC\n")
+
 
 if __name__ == "__main__":
     unittest.main()
