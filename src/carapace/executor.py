@@ -8,6 +8,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from typing import TextIO
 
+from carapace.ast import SimpleCommand
 from carapace.display import sanitize_display
 from carapace.safe import resolve_safe_path
 from carapace.variables import ShellState
@@ -104,3 +105,68 @@ def spawn_external(
         except OSError:
             os._exit(126)
     return pid
+
+
+def wait_to_exit_code(status: int) -> int:
+    """Convert a POSIX waitpid status integer into a shell exit code."""
+    if os.WIFEXITED(status):
+        return os.WEXITSTATUS(status)
+    if os.WIFSIGNALED(status):
+        return 128 + os.WTERMSIG(status)
+    return 1
+
+
+def wait_for_child(pid: int) -> int:
+    """Wait synchronously for pid and return its shell exit code."""
+    while True:
+        try:
+            _, status = os.waitpid(pid, 0)
+            return wait_to_exit_code(status)
+        except InterruptedError:
+            continue
+
+
+def reap_children() -> list[tuple[int, int]]:
+    """Reap any finished child processes without blocking so no zombies remain."""
+    reaped: list[tuple[int, int]] = []
+    while True:
+        try:
+            pid, status = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            break
+        if pid == 0:
+            break
+        reaped.append((pid, wait_to_exit_code(status)))
+    return reaped
+
+
+class Executor:
+    """Executes parsed Carapace AST nodes against a ShellState."""
+
+    def __init__(
+        self,
+        state: ShellState | None = None,
+        *,
+        stderr: TextIO | None = None,
+    ) -> None:
+        """Initialize the executor with a ShellState and error stream."""
+        self.state = state if state is not None else ShellState()
+        self.stderr = stderr if stderr is not None else sys.stderr
+
+    def execute_simple_command(self, cmd: SimpleCommand) -> int:
+        """Execute a SimpleCommand and update state.last_status."""
+        if not cmd.words:
+            self.state.last_status = 0
+            return 0
+
+        exe_name = cmd.words[0]
+        exe_path, err_status = resolve_executable(exe_name, self.state, stderr=self.stderr)
+        if exe_path is None:
+            self.state.last_status = err_status
+            return err_status
+
+        pid = spawn_external(exe_path, cmd.words, self.state.export_env(), cwd=self.state.cwd)
+        status = wait_for_child(pid)
+        reap_children()
+        self.state.last_status = status
+        return status
