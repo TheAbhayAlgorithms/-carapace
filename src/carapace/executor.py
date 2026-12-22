@@ -10,13 +10,19 @@ from typing import TextIO
 
 from carapace.ast import (
     AndOrList,
+    CaseClause,
     CommandList,
     CommandNode,
+    ForClause,
+    FunctionDef,
     Group,
+    IfClause,
     Pipeline,
     Redirect,
     SimpleCommand,
     Subshell,
+    UntilClause,
+    WhileClause,
 )
 from carapace.builtins import BuiltinContext, lookup_builtin
 from carapace.builtins import (
@@ -203,6 +209,7 @@ class Executor:
         self.job_controller = job_controller if job_controller is not None else JobController()
         self.history_store = history_store if history_store is not None else HistoryStore()
         self._in_child = in_child
+        self._in_condition = False
 
     def wait_foreground_job(self, job: Job) -> int:
         """Give terminal to job, wait with WUNTRACED, and reclaim terminal."""
@@ -425,28 +432,76 @@ class Executor:
         self.state.last_status = status
         return status
 
+    def _run_with_redirects(
+        self,
+        redirects: list[Redirect],
+        body: CommandList,
+    ) -> int:
+        """Execute body with optional compound-command redirections applied."""
+        if not redirects:
+            return self.execute(body)
+        try:
+            expanded_redirs = self._expand_redirects(redirects)
+            with SavedFds() as saved:
+                apply_redirects(
+                    expanded_redirs,
+                    saved,
+                    noclobber=self._noclobber_enabled(),
+                    cwd=self.state.cwd,
+                )
+                return self.execute(body)
+        except (RedirectError, ExpansionError) as exc:
+            print(f"carapace: {sanitize_display(str(exc))}", file=self.stderr)
+            self.state.last_status = 1
+            return 1
+
+    def _eval_condition(self, cond: CommandList) -> int:
+        """Evaluate a loop/if condition with errexit temporarily suppressed."""
+        prev = self._in_condition
+        self._in_condition = True
+        try:
+            return self.execute(cond)
+        finally:
+            self._in_condition = prev
+
+    def execute_if(self, node: IfClause) -> int:
+        """Execute an IfClause (if/elif/else/fi) and return the taken branch's status."""
+        def _run_branches() -> int:
+            for cond, body in node.branches:
+                if self._eval_condition(cond) == 0:
+                    return self.execute(body)
+            if node.else_body is not None:
+                return self.execute(node.else_body)
+            self.state.last_status = 0
+            return 0
+
+        if not node.redirects:
+            return _run_branches()
+        try:
+            expanded_redirs = self._expand_redirects(node.redirects)
+            with SavedFds() as saved:
+                apply_redirects(
+                    expanded_redirs,
+                    saved,
+                    noclobber=self._noclobber_enabled(),
+                    cwd=self.state.cwd,
+                )
+                return _run_branches()
+        except (RedirectError, ExpansionError) as exc:
+            print(f"carapace: {sanitize_display(str(exc))}", file=self.stderr)
+            self.state.last_status = 1
+            return 1
+
     def execute_node(self, node: CommandNode) -> int:
         """Execute a single AST CommandNode."""
         if isinstance(node, SimpleCommand):
             return self.execute_simple_command(node)
         if isinstance(node, Group):
-            if not node.redirects:
-                return self.execute(node.body)
-            try:
-                with SavedFds() as saved:
-                    apply_redirects(
-                        node.redirects,
-                        saved,
-                        noclobber=self._noclobber_enabled(),
-                        cwd=self.state.cwd,
-                    )
-                    return self.execute(node.body)
-            except RedirectError as exc:
-                print(f"carapace: {exc}", file=self.stderr)
-                self.state.last_status = 1
-                return 1
+            return self._run_with_redirects(node.redirects, node.body)
         if isinstance(node, Subshell):
             return self.execute_subshell(node)
+        if isinstance(node, IfClause):
+            return self.execute_if(node)
         raise NotImplementedError(f"Execution for {type(node).__name__} not yet implemented")
 
     def _run_pipeline_stage_child(self, node: CommandNode) -> int:
