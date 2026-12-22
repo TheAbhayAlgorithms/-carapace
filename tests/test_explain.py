@@ -69,6 +69,17 @@ class TestExplainTokens(unittest.TestCase):
             self.assertIn("Item[0]: background (new pgid, updates $!)", res.stdout)
             self.assertIn("Item[1]: foreground", res.stdout)
 
+    def test_explain_reports_history_privacy_policy(self) -> None:
+        """Verify --explain reports whether a command would be recorded or ignored in history."""
+        with Sandbox() as sb:
+            rec = sb.run_carapace(["--explain", "echo normal"])
+            self.assertEqual(rec.returncode, 0)
+            self.assertIn("recorded (0600 history)", rec.stdout)
+
+            ign = sb.run_carapace(["--explain", " export TOKEN=abc"])
+            self.assertEqual(ign.returncode, 0)
+            self.assertIn("ignored (leading space, blank, or secret pattern)", ign.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
