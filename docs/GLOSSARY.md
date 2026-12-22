@@ -97,3 +97,10 @@ New terms introduced in each phase are appended here in plain language.
 - **`nounset` (`set -u`)**: Treating references to unset variables (without `:-` / `-` / `+` / `?` modifiers) as an expansion error.
 - **`xtrace` (`set -x`)**: Printing each expanded command prefixed with `+ ` to `stderr` before execution.
 - **Trap (`EXIT` / `ERR`)**: A command string registered with `trap` to run automatically when the shell exits (`EXIT`), a command fails (`ERR`), or a signal arrives.
+
+## Phase 12: Config and Safe Mode
+
+- **Startup RC File (`~/.carapacerc`)**: An optional initialization script run when an interactive shell starts, defining user aliases, options, and functions.
+- **Permission Gate (`!0022`)**: Refusing to execute a startup rc file unless it is a regular file owned by the current user with no group or world write bits set.
+- **Destructive-Pattern Guard**: A `--safe` mode check that prompts `[y/N]` before executing high-risk commands (`rm --recursive` on broad/root targets, `mkfs*`, `dd of=/dev/...`, `chmod -R ... /`).
+- **Alias Expansion**: Replacing a command's first word (`words[0]`) with its defined alias tokens before builtin/function/PATH lookup.
