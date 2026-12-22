@@ -14,6 +14,7 @@ from carapace.ast import (
     CommandNode,
     Group,
     Pipeline,
+    Redirect,
     SimpleCommand,
     Subshell,
 )
@@ -27,7 +28,10 @@ from carapace.builtins import (
     vars as _builtins_vars,  # noqa: F401
 )
 from carapace.display import sanitize_display
+from carapace.expand import ExpansionError, expand_heredoc_body, expand_scalar, expand_words
+from carapace.parser import ParseError, parse
 from carapace.redirect import RedirectError, SavedFds, apply_redirects
+from carapace.tokens import LexerError
 from carapace.safe import resolve_safe_path
 from carapace.variables import ReadonlyVariableError, ShellState
 
@@ -179,24 +183,86 @@ class Executor:
         """Return True if noclobber is enabled via set -C or safe_mode."""
         return ("C" in self.state.options) or self.state.safe_mode
 
+    def _run_subshell_text(self, cmd_text: str, sub_state: ShellState) -> int:
+        """Parse and execute command_text inside a subshell ShellState."""
+        try:
+            tree = parse(cmd_text)
+        except (LexerError, ParseError) as exc:
+            print(f"carapace: {sanitize_display(str(exc))}", file=self.stderr)
+            return 2
+        if not tree.items:
+            return 0
+        return Executor(sub_state, stderr=self.stderr).execute(tree)
+
+    def _expand_redirects(self, redirects: list[Redirect]) -> list[Redirect]:
+        """Expand redirect target words."""
+        expanded: list[Redirect] = []
+        for redir in redirects:
+            target = (
+                redir.target
+                if redir.op in ("<<", "<<-")
+                else expand_scalar(redir.target, self.state, cmd_runner=self._run_subshell_text)
+            )
+            heredoc_body = redir.heredoc_body
+            if (
+                redir.op in ("<<", "<<-")
+                and not redir.heredoc_quoted
+                and heredoc_body is not None
+            ):
+                heredoc_body = expand_heredoc_body(
+                    heredoc_body,
+                    self.state,
+                    cmd_runner=self._run_subshell_text,
+                )
+            expanded.append(
+                Redirect(
+                    fd=redir.fd,
+                    op=redir.op,
+                    target=target,
+                    line=redir.line,
+                    column=redir.column,
+                    heredoc_body=heredoc_body,
+                    heredoc_quoted=redir.heredoc_quoted,
+                )
+            )
+        return expanded
+
     def execute_simple_command(self, cmd: SimpleCommand) -> int:
         """Execute a SimpleCommand (assignments, builtin, or external) and update $?."""
-        if not cmd.words:
-            for assign in cmd.assignments:
+        try:
+            words, warnings = expand_words(
+                cmd.words,
+                self.state,
+                cmd_runner=self._run_subshell_text,
+            )
+            for warn in warnings:
+                print(warn, file=self.stderr)
+            assignments = [
+                (a.name, expand_scalar(a.value, self.state, cmd_runner=self._run_subshell_text))
+                for a in cmd.assignments
+            ]
+            redirects = self._expand_redirects(cmd.redirects)
+        except ExpansionError as exc:
+            print(f"carapace: {sanitize_display(str(exc))}", file=self.stderr)
+            self.state.last_status = 1
+            return 1
+
+        if not words:
+            for name, val in assignments:
                 try:
-                    self.state.set_var(assign.name, assign.value)
+                    self.state.set_var(name, val)
                 except ReadonlyVariableError:
                     print(
-                        f"carapace: {sanitize_display(assign.name)}: readonly variable",
+                        f"carapace: {sanitize_display(name)}: readonly variable",
                         file=self.stderr,
                     )
                     self.state.last_status = 1
                     return 1
-            if cmd.redirects:
+            if redirects:
                 try:
                     with SavedFds() as saved:
                         apply_redirects(
-                            cmd.redirects,
+                            redirects,
                             saved,
                             noclobber=self._noclobber_enabled(),
                             cwd=self.state.cwd,
@@ -208,13 +274,13 @@ class Executor:
             self.state.last_status = 0
             return 0
 
-        exe_name = cmd.words[0]
+        exe_name = words[0]
         builtin_fn = lookup_builtin(exe_name)
         if builtin_fn is not None:
             try:
                 with SavedFds() as saved:
                     apply_redirects(
-                        cmd.redirects,
+                        redirects,
                         saved,
                         noclobber=self._noclobber_enabled(),
                         cwd=self.state.cwd,
@@ -226,7 +292,7 @@ class Executor:
                         stderr=self.stderr,
                         executor=self,
                     )
-                    status = builtin_fn(cmd.words[1:], ctx)
+                    status = builtin_fn(words[1:], ctx)
             except RedirectError as exc:
                 print(f"carapace: {exc}", file=self.stderr)
                 status = 1
@@ -238,17 +304,17 @@ class Executor:
             self.state.last_status = err_status
             return err_status
 
-        overrides = {a.name: a.value for a in cmd.assignments}
+        overrides = dict(assignments)
         env = self.state.export_env(overrides=overrides)
         try:
             with SavedFds() as saved:
                 apply_redirects(
-                    cmd.redirects,
+                    redirects,
                     saved,
                     noclobber=self._noclobber_enabled(),
                     cwd=self.state.cwd,
                 )
-                pid = spawn_external(exe_path, cmd.words, env, cwd=self.state.cwd)
+                pid = spawn_external(exe_path, words, env, cwd=self.state.cwd)
                 status = wait_for_child(pid)
                 reap_children()
         except RedirectError as exc:

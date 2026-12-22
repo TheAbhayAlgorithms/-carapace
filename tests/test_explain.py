@@ -47,6 +47,19 @@ class TestExplainTokens(unittest.TestCase):
             self.assertEqual(res.returncode, 2)
             self.assertIn("syntax error", res.stderr)
 
+    def test_explain_prints_expansions_without_running_command_sub(self) -> None:
+        """Verify --explain previews arithmetic/brace expansions without executing $(...)."""
+        with Sandbox() as sb:
+            marker = sb.work / "never_created"
+            res = sb.run_carapace(
+                ["--explain", f"echo $((1 + 2)) {{a,b}} $(touch {marker.name})"]
+            )
+            self.assertEqual(res.returncode, 0)
+            self.assertIn("Expansions:", res.stdout)
+            self.assertIn("'3'", res.stdout)
+            self.assertIn("'a', 'b'", res.stdout)
+            self.assertFalse(marker.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

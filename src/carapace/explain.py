@@ -19,9 +19,11 @@ from carapace.ast import (
     WhileClause,
 )
 from carapace.display import sanitize_display
+from carapace.expand import ExpansionError, expand_words
 from carapace.lexer import tokenize
 from carapace.parser import Parser
 from carapace.tokens import Token
+from carapace.variables import ShellState
 
 
 def format_tokens(tokens: Sequence[Token]) -> str:
@@ -113,8 +115,32 @@ def format_ast(cmd_list: CommandList) -> str:
     return "\n".join(lines)
 
 
-def explain_command(text: str) -> str:
-    """Tokenize and parse shell input, returning the explain report without execution."""
+def format_expansions(cmd_list: CommandList, state: ShellState | None = None) -> str:
+    """Format dry-run word expansions for SimpleCommands without executing anything."""
+    st = state if state is not None else ShellState()
+    lines: list[str] = ["Expansions:"]
+    idx = 0
+    for item in cmd_list.items:
+        pipelines = [item.and_or.first] + [p for _, p in item.and_or.rest]
+        for pipe in pipelines:
+            for node in pipe.commands:
+                if isinstance(node, SimpleCommand) and node.words:
+                    try:
+                        expanded, warns = expand_words(node.words, st, cmd_runner=None)
+                        shown = [sanitize_display(w) for w in expanded]
+                        lines.append(f"  cmd[{idx}]: {shown}")
+                        for w in warns:
+                            lines.append(f"    warning: {sanitize_display(w)}")
+                    except ExpansionError as exc:
+                        lines.append(f"  cmd[{idx}]: <error: {sanitize_display(str(exc))}>")
+                    idx += 1
+    if idx == 0:
+        lines.append("  <none>")
+    return "\n".join(lines)
+
+
+def explain_command(text: str, state: ShellState | None = None) -> str:
+    """Tokenize, parse, and preview expansions without executing anything."""
     tokens = tokenize(text)
     tree = Parser(tokens).parse()
-    return f"{format_tokens(tokens)}\n\n{format_ast(tree)}"
+    return f"{format_tokens(tokens)}\n\n{format_ast(tree)}\n\n{format_expansions(tree, state)}"
