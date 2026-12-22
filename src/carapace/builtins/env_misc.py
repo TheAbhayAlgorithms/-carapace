@@ -61,10 +61,25 @@ def builtin_unalias(args: Sequence[str], ctx: BuiltinContext) -> int:
 
 def builtin_history(args: Sequence[str], ctx: BuiltinContext) -> int:
     """List history entries or clear them with -c."""
+    store = getattr(ctx.executor, "history_store", None)
     if list(args) == ["-c"]:
-        ctx.state.history_entries.clear()
+        if store is not None:
+            store.clear(state_history=ctx.state.history_entries)
+        else:
+            ctx.state.history_entries.clear()
+        try:
+            import readline
+
+            readline.clear_history()
+        except ImportError:
+            pass
         return 0
-    for idx, entry in enumerate(ctx.state.history_entries, start=1):
+    entries = (
+        store.entries
+        if store is not None and store.entries
+        else ctx.state.history_entries
+    )
+    for idx, entry in enumerate(entries, start=1):
         print(f"  {idx:4d}  {sanitize_display(entry)}", file=ctx.stdout)
     return 0
 

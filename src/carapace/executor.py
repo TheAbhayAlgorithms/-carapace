@@ -30,6 +30,7 @@ from carapace.builtins import (
 )
 from carapace.display import sanitize_display
 from carapace.expand import ExpansionError, expand_heredoc_body, expand_scalar, expand_words
+from carapace.history import HistoryStore
 from carapace.jobs import (
     Job,
     JobController,
@@ -190,6 +191,7 @@ class Executor:
         stderr: TextIO | None = None,
         job_table: JobTable | None = None,
         job_controller: JobController | None = None,
+        history_store: HistoryStore | None = None,
         in_child: bool = False,
     ) -> None:
         """Initialize the executor with a ShellState and I/O streams."""
@@ -199,6 +201,7 @@ class Executor:
         self.stderr = stderr if stderr is not None else sys.stderr
         self.job_table = job_table if job_table is not None else JobTable()
         self.job_controller = job_controller if job_controller is not None else JobController()
+        self.history_store = history_store if history_store is not None else HistoryStore()
         self._in_child = in_child
 
     def wait_foreground_job(self, job: Job) -> int:
