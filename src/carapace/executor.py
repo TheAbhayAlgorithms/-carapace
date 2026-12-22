@@ -57,7 +57,7 @@ from carapace.jobs import (
 from carapace.parser import ParseError, parse
 from carapace.redirect import RedirectError, SavedFds, apply_redirects
 from carapace.tokens import LexerError
-from carapace.safe import resolve_safe_path
+from carapace.safe import check_destructive_command, resolve_safe_path
 from carapace.variables import ReadonlyVariableError, ShellState
 
 _CHILD_SIGNALS = (
@@ -365,6 +365,19 @@ class Executor:
             if not alias_parts:
                 break
             words = alias_parts + words[1:]
+
+        if self.state.safe_mode:
+            reason = check_destructive_command(words)
+            if reason is not None:
+                self.stderr.write(
+                    f"carapace: --safe: confirm {reason} ({sanitize_display(' '.join(words))}) [y/N]: "
+                )
+                self.stderr.flush()
+                reply = self.stdin.readline()
+                if reply.strip().lower() not in ("y", "yes"):
+                    print("carapace: --safe: aborted destructive command", file=self.stderr)
+                    self.state.last_status = 1
+                    return 1
 
         exe_name = words[0]
         builtin_fn = lookup_builtin(exe_name)

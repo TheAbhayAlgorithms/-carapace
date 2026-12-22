@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from carapace.display import sanitize_display
@@ -97,3 +97,34 @@ def resolve_safe_path(
         accepted.append(entry)
 
     return accepted, warnings
+
+
+_BROAD_TARGETS = frozenset({"/", "/*", "~", ".", "..", "*"})
+
+
+def check_destructive_command(words: Sequence[str]) -> str | None:
+    """Detect high-risk destructive command patterns for --safe confirmation."""
+    if not words:
+        return None
+    cmd = os.path.basename(words[0])
+    args = list(words[1:])
+
+    if cmd == "rm":
+        has_recursive = any(
+            a == "--recursive" or (a.startswith("-") and not a.startswith("--") and ("r" in a or "R" in a))
+            for a in args
+        )
+        targets = [a for a in args if not a.startswith("-")]
+        if has_recursive and any(t in _BROAD_TARGETS or t.startswith("/dev/") for t in targets):
+            return "recursive removal on broad or system target"
+
+    if cmd.startswith("mkfs"):
+        return "filesystem format command"
+
+    if cmd == "dd" and any(a.startswith("of=/dev/") for a in args):
+        return "raw block-device write"
+
+    if cmd == "chmod" and "-R" in args and any(t == "/" for t in args):
+        return "recursive chmod on root"
+
+    return None
