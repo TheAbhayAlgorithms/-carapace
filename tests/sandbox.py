@@ -21,7 +21,7 @@ DEFAULT_MAX_PROCS = 32
 def _apply_child_limits(max_procs: int, cpu_seconds: int, umask_val: int) -> None:
     """Apply restrictive umask and resource limits inside a child process."""
     os.umask(umask_val)
-    if hasattr(resource, "RLIMIT_NPROC"):
+    if sys.platform != "darwin" and hasattr(resource, "RLIMIT_NPROC"):
         soft, hard = resource.getrlimit(resource.RLIMIT_NPROC)
         target = min(max_procs, hard) if hard != resource.RLIM_INFINITY else max_procs
         if soft == resource.RLIM_INFINITY or target < soft:

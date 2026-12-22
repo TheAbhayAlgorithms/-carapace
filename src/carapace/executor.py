@@ -1,0 +1,248 @@
+"""Command execution engine for Carapace (single-threaded, fork/execve)."""
+
+from __future__ import annotations
+
+import os
+import signal
+import sys
+from collections.abc import Mapping, Sequence
+from typing import TextIO
+
+from carapace.ast import (
+    AndOrList,
+    CommandList,
+    CommandNode,
+    Group,
+    Pipeline,
+    SimpleCommand,
+    Subshell,
+)
+from carapace.display import sanitize_display
+from carapace.safe import resolve_safe_path
+from carapace.variables import ReadonlyVariableError, ShellState
+
+_CHILD_SIGNALS = (
+    signal.SIGINT,
+    signal.SIGQUIT,
+    signal.SIGTSTP,
+    signal.SIGTTIN,
+    signal.SIGTTOU,
+    signal.SIGPIPE,
+)
+
+
+def set_cloexec(fd: int) -> None:
+    """Mark a file descriptor close-on-exec so it does not leak to children."""
+    os.set_inheritable(fd, False)
+
+
+def _restore_child_signals() -> None:
+    """Restore default signal handlers inside a forked child before exec."""
+    for sig in _CHILD_SIGNALS:
+        signal.signal(sig, signal.SIG_DFL)
+
+
+def _is_executable_file(path: str) -> bool:
+    """Return True if path exists, is not a directory, and is executable."""
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def resolve_executable(
+    name: str,
+    state: ShellState,
+    stderr: TextIO | None = None,
+) -> tuple[str | None, int]:
+    """Resolve a command name via direct path, command hash, or safe PATH lookup.
+
+    Returns:
+        Tuple of (resolved_path_or_none, error_status_if_failed).
+    """
+    err = stderr if stderr is not None else sys.stderr
+    if not name:
+        return None, 127
+
+    if "/" in name:
+        if not os.path.exists(name):
+            print(f"carapace: {sanitize_display(name)}: No such file or directory", file=err)
+            return None, 127
+        if os.path.isdir(name):
+            print(f"carapace: {sanitize_display(name)}: Is a directory", file=err)
+            return None, 126
+        if not os.access(name, os.X_OK):
+            print(f"carapace: {sanitize_display(name)}: Permission denied", file=err)
+            return None, 126
+        return name, 0
+
+    cached = state.command_hash.get(name)
+    if cached is not None and _is_executable_file(cached):
+        return cached, 0
+
+    dirs, warnings = resolve_safe_path(state.get("PATH"), safe_mode=state.safe_mode)
+    for warn in warnings:
+        print(sanitize_display(warn), file=err)
+
+    for directory in dirs:
+        candidate = os.path.join(directory, name)
+        if _is_executable_file(candidate):
+            state.command_hash[name] = candidate
+            return candidate, 0
+
+    print(f"carapace: {sanitize_display(name)}: command not found", file=err)
+    return None, 127
+
+
+def spawn_external(
+    exe_path: str,
+    argv: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    cwd: str | None = None,
+) -> int:
+    """Fork and execve an external program with an argument list only.
+
+    Returns:
+        Child process PID in the parent.
+    """
+    pid = os.fork()
+    if pid == 0:
+        try:
+            _restore_child_signals()
+            if cwd is not None:
+                os.chdir(cwd)
+            os.execve(exe_path, list(argv), dict(env))
+        except OSError:
+            os._exit(126)
+    return pid
+
+
+def wait_to_exit_code(status: int) -> int:
+    """Convert a POSIX waitpid status integer into a shell exit code."""
+    if os.WIFEXITED(status):
+        return os.WEXITSTATUS(status)
+    if os.WIFSIGNALED(status):
+        return 128 + os.WTERMSIG(status)
+    return 1
+
+
+def wait_for_child(pid: int) -> int:
+    """Wait synchronously for pid and return its shell exit code."""
+    while True:
+        try:
+            _, status = os.waitpid(pid, 0)
+            return wait_to_exit_code(status)
+        except InterruptedError:
+            continue
+
+
+def reap_children() -> list[tuple[int, int]]:
+    """Reap any finished child processes without blocking so no zombies remain."""
+    reaped: list[tuple[int, int]] = []
+    while True:
+        try:
+            pid, status = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            break
+        if pid == 0:
+            break
+        reaped.append((pid, wait_to_exit_code(status)))
+    return reaped
+
+
+class Executor:
+    """Executes parsed Carapace AST nodes against a ShellState."""
+
+    def __init__(
+        self,
+        state: ShellState | None = None,
+        *,
+        stderr: TextIO | None = None,
+    ) -> None:
+        """Initialize the executor with a ShellState and error stream."""
+        self.state = state if state is not None else ShellState()
+        self.stderr = stderr if stderr is not None else sys.stderr
+
+    def execute_simple_command(self, cmd: SimpleCommand) -> int:
+        """Execute a SimpleCommand (assignments and/or external program) and update $?."""
+        if not cmd.words:
+            for assign in cmd.assignments:
+                try:
+                    self.state.set_var(assign.name, assign.value)
+                except ReadonlyVariableError:
+                    print(
+                        f"carapace: {sanitize_display(assign.name)}: readonly variable",
+                        file=self.stderr,
+                    )
+                    self.state.last_status = 1
+                    return 1
+            self.state.last_status = 0
+            return 0
+
+        exe_name = cmd.words[0]
+        exe_path, err_status = resolve_executable(exe_name, self.state, stderr=self.stderr)
+        if exe_path is None:
+            self.state.last_status = err_status
+            return err_status
+
+        overrides = {a.name: a.value for a in cmd.assignments}
+        env = self.state.export_env(overrides=overrides)
+        pid = spawn_external(exe_path, cmd.words, env, cwd=self.state.cwd)
+        status = wait_for_child(pid)
+        reap_children()
+        self.state.last_status = status
+        return status
+
+    def execute_subshell(self, node: Subshell) -> int:
+        """Execute a Subshell in a forked child process, isolating vars and cwd."""
+        pid = os.fork()
+        if pid == 0:
+            try:
+                _restore_child_signals()
+                sub_state = self.state.clone_for_subshell()
+                sub_exec = Executor(sub_state, stderr=self.stderr)
+                code = sub_exec.execute(node.body)
+                os._exit(code)
+            except BaseException:
+                os._exit(1)
+        status = wait_for_child(pid)
+        reap_children()
+        self.state.last_status = status
+        return status
+
+    def execute_node(self, node: CommandNode) -> int:
+        """Execute a single AST CommandNode."""
+        if isinstance(node, SimpleCommand):
+            return self.execute_simple_command(node)
+        if isinstance(node, Group):
+            return self.execute(node.body)
+        if isinstance(node, Subshell):
+            return self.execute_subshell(node)
+        raise NotImplementedError(f"Execution for {type(node).__name__} not yet implemented")
+
+    def execute_pipeline(self, pipe: Pipeline) -> int:
+        """Execute a Pipeline and apply ! negation if set."""
+        status = 0
+        for cmd in pipe.commands:
+            status = self.execute_node(cmd)
+        if pipe.negated:
+            status = 1 if status == 0 else 0
+        self.state.last_status = status
+        return status
+
+    def execute_and_or(self, and_or: AndOrList) -> int:
+        """Execute an AndOrList with short-circuit && and || semantics."""
+        status = self.execute_pipeline(and_or.first)
+        for op, pipe in and_or.rest:
+            if op == "&&" and status != 0:
+                continue
+            if op == "||" and status == 0:
+                continue
+            status = self.execute_pipeline(pipe)
+        self.state.last_status = status
+        return status
+
+    def execute(self, cmd_list: CommandList) -> int:
+        """Execute a top-level CommandList and return the final exit status."""
+        status = self.state.last_status
+        for item in cmd_list.items:
+            status = self.execute_and_or(item.and_or)
+        return status

@@ -8,11 +8,13 @@ from collections.abc import Sequence
 
 from carapace import __version__
 from carapace.display import sanitize_display
+from carapace.executor import Executor
 from carapace.explain import explain_command
 from carapace.parser import ParseError
 from carapace.repl import run_repl
 from carapace.safe import RootRefusalError, check_root_refusal
 from carapace.tokens import LexerError
+from carapace.variables import ShellState
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -35,6 +37,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--allow-root",
         action="store_true",
         help="Allow starting Carapace when running as root (UID 0).",
+    )
+    parser.add_argument(
+        "--safe",
+        action="store_true",
+        help="Enable strict safe mode (PATH filtering, noclobber, destructive guards).",
     )
     parser.add_argument(
         "--explain",
@@ -67,7 +74,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (LexerError, ParseError) as exc:
             print(f"carapace: syntax error: {sanitize_display(str(exc))}", file=sys.stderr)
             return 2
-    return run_repl()
+    state = ShellState(safe_mode=bool(ns.safe))
+    return run_repl(executor=Executor(state=state))
 
 
 if __name__ == "__main__":
