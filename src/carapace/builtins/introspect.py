@@ -5,8 +5,14 @@ from __future__ import annotations
 import os
 from collections.abc import Sequence
 
-from carapace.builtins import BuiltinContext, register_builtin
+from carapace.builtins import (
+    BuiltinContext,
+    is_special_builtin,
+    lookup_builtin,
+    register_builtin,
+)
 from carapace.display import sanitize_display
+from carapace.safe import SAFE_DEFAULT_PATH, resolve_safe_path
 
 
 def _eval_unary_test(op: str, arg: str) -> bool | None:
@@ -107,3 +113,147 @@ def builtin_bracket(args: Sequence[str], ctx: BuiltinContext) -> int:
 
 register_builtin("test", builtin_test)
 register_builtin("[", builtin_bracket)
+
+
+def _find_in_path(name: str, raw_path: str | None, *, safe_mode: bool) -> str | None:
+    """Search PATH for an executable file without implicit CWD lookup."""
+    dirs, _ = resolve_safe_path(raw_path, safe_mode=safe_mode)
+    for directory in dirs:
+        candidate = os.path.join(directory, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def builtin_type(args: Sequence[str], ctx: BuiltinContext) -> int:
+    """Describe how each command name would be interpreted."""
+    status = 0
+    for name in args:
+        safe_name = sanitize_display(name)
+        if lookup_builtin(name) is not None:
+            kind = "special shell builtin" if is_special_builtin(name) else "shell builtin"
+            print(f"{safe_name} is a {kind}", file=ctx.stdout)
+        else:
+            found = _find_in_path(name, ctx.state.get("PATH"), safe_mode=ctx.state.safe_mode)
+            if found is not None:
+                print(f"{safe_name} is {sanitize_display(found)}", file=ctx.stdout)
+            else:
+                print(f"carapace: type: {safe_name}: not found", file=ctx.stderr)
+                status = 1
+    return status
+
+
+def builtin_command(args: Sequence[str], ctx: BuiltinContext) -> int:
+    """Run or inspect a command bypassing shell functions (-v, -V, -p)."""
+    use_default_path = False
+    verbose = False
+    very_verbose = False
+    idx = 0
+    while idx < len(args) and args[idx].startswith("-") and args[idx] != "--":
+        for ch in args[idx][1:]:
+            if ch == "p":
+                use_default_path = True
+            elif ch == "v":
+                verbose = True
+            elif ch == "V":
+                very_verbose = True
+            else:
+                print(f"carapace: command: -{ch}: invalid option", file=ctx.stderr)
+                return 2
+        idx += 1
+    if idx < len(args) and args[idx] == "--":
+        idx += 1
+
+    rest = args[idx:]
+    if not rest:
+        return 0
+    raw_path = SAFE_DEFAULT_PATH if use_default_path else ctx.state.get("PATH")
+    if verbose or very_verbose:
+        name = rest[0]
+        if lookup_builtin(name) is not None:
+            print(
+                f"{sanitize_display(name)} is a shell builtin"
+                if very_verbose
+                else sanitize_display(name),
+                file=ctx.stdout,
+            )
+            return 0
+        found = _find_in_path(name, raw_path, safe_mode=ctx.state.safe_mode)
+        if found is None:
+            return 127
+        print(
+            f"{sanitize_display(name)} is {sanitize_display(found)}"
+            if very_verbose
+            else sanitize_display(found),
+            file=ctx.stdout,
+        )
+        return 0
+    return builtin_type([rest[0]], ctx) if False else (0 if lookup_builtin(rest[0]) else 127)
+
+
+def builtin_hash(args: Sequence[str], ctx: BuiltinContext) -> int:
+    """Inspect or clear (-r) the remembered command hash table."""
+    if not args:
+        for name in sorted(ctx.state.command_hash):
+            print(
+                f"{sanitize_display(name)}={sanitize_display(ctx.state.command_hash[name])}",
+                file=ctx.stdout,
+            )
+        return 0
+    if list(args) == ["-r"]:
+        ctx.state.command_hash.clear()
+        return 0
+    status = 0
+    for name in args:
+        found = _find_in_path(name, ctx.state.get("PATH"), safe_mode=ctx.state.safe_mode)
+        if found is not None:
+            ctx.state.command_hash[name] = found
+        else:
+            print(f"carapace: hash: {sanitize_display(name)}: not found", file=ctx.stderr)
+            status = 1
+    return status
+
+
+def builtin_getopts(args: Sequence[str], ctx: BuiltinContext) -> int:
+    """Parse positional parameters using optstring and varname."""
+    if len(args) < 2:
+        print("carapace: getopts: usage: getopts optstring name [arg ...]", file=ctx.stderr)
+        return 2
+    optstring, varname = args[0], args[1]
+    params = list(args[2:]) if len(args) > 2 else list(ctx.state.positional)
+    optind = int(ctx.state.get("OPTIND", "1") or "1")
+    if optind < 1 or optind > len(params):
+        ctx.state.set_var(varname, "?")
+        return 1
+    cur = params[optind - 1]
+    if not cur.startswith("-") or cur in ("-", "--"):
+        ctx.state.set_var(varname, "?")
+        return 1
+    optchar = cur[1]
+    if optchar not in optstring:
+        ctx.state.set_var(varname, "?")
+        ctx.state.set_var("OPTIND", str(optind + 1))
+        return 0
+    pos = optstring.index(optchar)
+    needs_arg = pos + 1 < len(optstring) and optstring[pos + 1] == ":"
+    if needs_arg:
+        if len(cur) > 2:
+            ctx.state.set_var("OPTARG", cur[2:])
+            ctx.state.set_var("OPTIND", str(optind + 1))
+        elif optind < len(params):
+            ctx.state.set_var("OPTARG", params[optind])
+            ctx.state.set_var("OPTIND", str(optind + 2))
+        else:
+            ctx.state.set_var(varname, "?")
+            ctx.state.set_var("OPTIND", str(optind + 1))
+            return 0
+    else:
+        ctx.state.set_var("OPTIND", str(optind + 1))
+    ctx.state.set_var(varname, optchar)
+    return 0
+
+
+register_builtin("type", builtin_type)
+register_builtin("command", builtin_command)
+register_builtin("hash", builtin_hash)
+register_builtin("getopts", builtin_getopts)
