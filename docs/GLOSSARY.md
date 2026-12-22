@@ -62,3 +62,12 @@ New terms introduced in each phase are appended here in plain language.
 - **`noclobber` (`set -C`)**: A safety option that prevents `>` from accidentally overwriting an existing regular file (`O_EXCL`).
 - **`pipefail`**: A shell option where a pipeline fails with the exit status of the rightmost non-zero command instead of only the last command.
 - **`SIGPIPE`**: A signal sent to a writer when the downstream reader closes its end of a pipe early (such as `yes | head -n 3`).
+
+## Phase 8: Expansion
+
+- **POSIX Expansion Order**: The fixed sequence of transformations applied to shell words: tilde expansion, parameter/command/arithmetic expansion, field splitting (`IFS`), pathname expansion (globbing), and quote removal.
+- **IFS (Internal Field Separator)**: The shell variable (defaulting to space, tab, newline) controlling how unquoted expansion results are split into separate arguments.
+- **Pathname Expansion (Globbing)**: Expanding unquoted wildcard patterns (`*`, `?`, `[...]`) into matching filenames, keeping each match as one argument.
+- **Command Substitution (`$(...)`)**: Running a command in a subshell connected by `os.pipe()` and substituting its standard output (minus trailing newlines).
+- **Arithmetic Expansion (`$((...))`)**: Evaluating integer expressions using a dedicated recursive-descent parser without `eval` or `exec`.
+- **Quote Removal**: The final expansion step that strips syntactic `'...'`, `"..."`, and `\` quote delimiters after splitting and globbing.
