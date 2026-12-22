@@ -70,6 +70,37 @@ class TestBuiltinsEdgeCases(unittest.TestCase):
             ):
                 self.assertEqual(builtin_test(expr, ctx), 0, f"failed test {expr}")
 
+    def test_redirect_and_executor_edge_branches(self) -> None:
+        """Exercise <>, n>&-, &>, bad traps, and for-loop over positional params."""
+        with Sandbox() as sb:
+            rw = sb.work / "rw.txt"
+            rw.write_text("hello", encoding="utf-8")
+            with SavedFds() as saved:
+                apply_redirects(
+                    [
+                        Redirect(fd=3, op="<>", target="rw.txt", line=1, column=1),
+                        Redirect(fd=3, op=">&-", target="", line=1, column=1),
+                    ],
+                    saved,
+                    cwd=str(sb.work),
+                )
+
+            with self.assertRaises(RedirectError):
+                with SavedFds() as saved:
+                    apply_redirects([Redirect(fd=1, op=">&", target="badfd", line=1, column=1)], saved, cwd=str(sb.work))
+
+            out, err = io.StringIO(), io.StringIO()
+            ex = Executor(ShellState(env={"HOME": str(sb.home)}), stdout=out, stderr=err)
+            ex.state.cwd = str(sb.work)
+            ex.state.positional = ["p1", "p2"]
+            ex.execute(parse("for p; do echo $p; done"))
+            self.assertEqual(out.getvalue(), "p1\np2\n")
+
+            ex.execute(parse("trap 'if true; then' ERR; false; trap - ERR"))
+            self.assertIn("trap:", err.getvalue())
+            ex.install_signal_trap("USR1", "")
+            ex.install_signal_trap("USR1", "-")
+
 
 if __name__ == "__main__":
     unittest.main()
