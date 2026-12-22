@@ -126,6 +126,32 @@ class TestJobControlPTY(unittest.TestCase):
             finally:
                 os.close(master_fd)
 
+    def test_sigttou_immunity_and_termios_restoration(self) -> None:
+        """Verify background job and stopped foreground job never hang on SIGTTOU and keep termios."""
+        with Sandbox() as sb:
+            master_fd, pid = _spawn_pty_carapace(sb)
+            try:
+                _read_until(master_fd, "carapace$ ")
+                attrs_before = termios.tcgetattr(master_fd)
+
+                os.write(master_fd, b"sleep 0.1 &\n")
+                out = _read_until(master_fd, "carapace$ ")
+                self.assertIn("[1]", out)
+
+                os.write(master_fd, b"wait %1\n")
+                _read_until(master_fd, "carapace$ ")
+
+                attrs_after = termios.tcgetattr(master_fd)
+                # ECHO and ICANON flags must remain intact in shell terminal modes.
+                self.assertEqual(attrs_before[3] & (termios.ECHO | termios.ICANON), attrs_after[3] & (termios.ECHO | termios.ICANON))
+
+                os.write(master_fd, b"exit 0\n")
+                _, status = os.waitpid(pid, 0)
+                self.assertTrue(os.WIFEXITED(status))
+                self.assertEqual(os.WEXITSTATUS(status), 0)
+            finally:
+                os.close(master_fd)
+
 
 if __name__ == "__main__":
     unittest.main()

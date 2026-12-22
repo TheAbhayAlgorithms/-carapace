@@ -77,10 +77,8 @@ def builtin_fg(args: Sequence[str], ctx: BuiltinContext) -> int:
     ctrl.give_terminal_to(job.pgid, job.tmodes)
     try:
         ctrl.send_sigcont(job.pgid)
-    except ProcessLookupError:
-        table.remove_job(job.job_id)
-        ctrl.take_terminal_back(None)
-        return 1
+    except (ProcessLookupError, PermissionError):
+        pass
     return ctx.executor.wait_foreground_job(job)  # type: ignore[attr-defined]
 
 
@@ -110,7 +108,7 @@ def builtin_bg(args: Sequence[str], ctx: BuiltinContext) -> int:
         print(f"[{job.job_id}]{marker} {sanitize_display(job.command)} &", file=ctx.stdout)
         try:
             ctrl.send_sigcont(job.pgid)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             table.remove_job(job.job_id)
             status = 1
     return status
