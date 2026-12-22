@@ -38,34 +38,52 @@ def run_repl(
     err_stream = stderr if stderr is not None else sys.stderr
     exec_engine = executor if executor is not None else Executor(stderr=err_stream)
     interactive = in_stream.isatty()
+    buffer = ""
 
     while True:
         if interactive:
-            out_stream.write(prompt)
+            out_stream.write(prompt if not buffer else "> ")
             out_stream.flush()
         try:
             line = in_stream.readline()
         except KeyboardInterrupt:
+            buffer = ""
             out_stream.write("\n")
             out_stream.flush()
             continue
 
         if line == "":
+            if buffer:
+                print("carapace: syntax error: unexpected EOF", file=err_stream)
+                exec_engine.state.last_status = 2
             if interactive:
                 out_stream.write("\n")
                 out_stream.flush()
             return exec_engine.state.last_status
 
+        buffer += line
         try:
-            tree = parse(line)
-        except (LexerError, ParseError) as exc:
+            tree = parse(buffer)
+        except LexerError as exc:
+            if "unterminated here-document" in str(exc):
+                continue
             print(
                 f"carapace: syntax error: {sanitize_display(str(exc))}",
                 file=err_stream,
             )
             exec_engine.state.last_status = 2
+            buffer = ""
+            continue
+        except ParseError as exc:
+            print(
+                f"carapace: syntax error: {sanitize_display(str(exc))}",
+                file=err_stream,
+            )
+            exec_engine.state.last_status = 2
+            buffer = ""
             continue
 
+        buffer = ""
         if tree.items:
             try:
                 exec_engine.execute(tree)

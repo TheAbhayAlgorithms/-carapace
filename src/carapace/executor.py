@@ -27,6 +27,7 @@ from carapace.builtins import (
     vars as _builtins_vars,  # noqa: F401
 )
 from carapace.display import sanitize_display
+from carapace.redirect import RedirectError, SavedFds, apply_redirects
 from carapace.safe import resolve_safe_path
 from carapace.variables import ReadonlyVariableError, ShellState
 
@@ -174,6 +175,10 @@ class Executor:
         self.stdout = stdout if stdout is not None else sys.stdout
         self.stderr = stderr if stderr is not None else sys.stderr
 
+    def _noclobber_enabled(self) -> bool:
+        """Return True if noclobber is enabled via set -C or safe_mode."""
+        return ("C" in self.state.options) or self.state.safe_mode
+
     def execute_simple_command(self, cmd: SimpleCommand) -> int:
         """Execute a SimpleCommand (assignments, builtin, or external) and update $?."""
         if not cmd.words:
@@ -187,20 +192,44 @@ class Executor:
                     )
                     self.state.last_status = 1
                     return 1
+            if cmd.redirects:
+                try:
+                    with SavedFds() as saved:
+                        apply_redirects(
+                            cmd.redirects,
+                            saved,
+                            noclobber=self._noclobber_enabled(),
+                            cwd=self.state.cwd,
+                        )
+                except RedirectError as exc:
+                    print(f"carapace: {exc}", file=self.stderr)
+                    self.state.last_status = 1
+                    return 1
             self.state.last_status = 0
             return 0
 
         exe_name = cmd.words[0]
         builtin_fn = lookup_builtin(exe_name)
         if builtin_fn is not None:
-            ctx = BuiltinContext(
-                state=self.state,
-                stdin=self.stdin,
-                stdout=self.stdout,
-                stderr=self.stderr,
-                executor=self,
-            )
-            status = builtin_fn(cmd.words[1:], ctx)
+            try:
+                with SavedFds() as saved:
+                    apply_redirects(
+                        cmd.redirects,
+                        saved,
+                        noclobber=self._noclobber_enabled(),
+                        cwd=self.state.cwd,
+                    )
+                    ctx = BuiltinContext(
+                        state=self.state,
+                        stdin=self.stdin,
+                        stdout=self.stdout,
+                        stderr=self.stderr,
+                        executor=self,
+                    )
+                    status = builtin_fn(cmd.words[1:], ctx)
+            except RedirectError as exc:
+                print(f"carapace: {exc}", file=self.stderr)
+                status = 1
             self.state.last_status = status
             return status
 
@@ -211,9 +240,20 @@ class Executor:
 
         overrides = {a.name: a.value for a in cmd.assignments}
         env = self.state.export_env(overrides=overrides)
-        pid = spawn_external(exe_path, cmd.words, env, cwd=self.state.cwd)
-        status = wait_for_child(pid)
-        reap_children()
+        try:
+            with SavedFds() as saved:
+                apply_redirects(
+                    cmd.redirects,
+                    saved,
+                    noclobber=self._noclobber_enabled(),
+                    cwd=self.state.cwd,
+                )
+                pid = spawn_external(exe_path, cmd.words, env, cwd=self.state.cwd)
+                status = wait_for_child(pid)
+                reap_children()
+        except RedirectError as exc:
+            print(f"carapace: {exc}", file=self.stderr)
+            status = 1
         self.state.last_status = status
         return status
 
@@ -224,9 +264,23 @@ class Executor:
             try:
                 _restore_child_signals()
                 sub_state = self.state.clone_for_subshell()
-                sub_exec = Executor(sub_state, stderr=self.stderr)
-                code = sub_exec.execute(node.body)
+                if node.redirects:
+                    with SavedFds() as saved:
+                        apply_redirects(
+                            node.redirects,
+                            saved,
+                            noclobber=self._noclobber_enabled(),
+                            cwd=sub_state.cwd,
+                        )
+                        sub_exec = Executor(sub_state, stderr=self.stderr)
+                        code = sub_exec.execute(node.body)
+                else:
+                    sub_exec = Executor(sub_state, stderr=self.stderr)
+                    code = sub_exec.execute(node.body)
                 os._exit(code)
+            except RedirectError as exc:
+                print(f"carapace: {exc}", file=self.stderr)
+                os._exit(1)
             except BaseException:
                 os._exit(1)
         status = wait_for_child(pid)
@@ -239,16 +293,103 @@ class Executor:
         if isinstance(node, SimpleCommand):
             return self.execute_simple_command(node)
         if isinstance(node, Group):
-            return self.execute(node.body)
+            if not node.redirects:
+                return self.execute(node.body)
+            try:
+                with SavedFds() as saved:
+                    apply_redirects(
+                        node.redirects,
+                        saved,
+                        noclobber=self._noclobber_enabled(),
+                        cwd=self.state.cwd,
+                    )
+                    return self.execute(node.body)
+            except RedirectError as exc:
+                print(f"carapace: {exc}", file=self.stderr)
+                self.state.last_status = 1
+                return 1
         if isinstance(node, Subshell):
             return self.execute_subshell(node)
         raise NotImplementedError(f"Execution for {type(node).__name__} not yet implemented")
 
+    def _run_pipeline_stage_child(self, node: CommandNode) -> int:
+        """Execute a single pipeline stage inside an already-forked child process."""
+        if isinstance(node, SimpleCommand) and node.words:
+            exe_name = node.words[0]
+            if lookup_builtin(exe_name) is None:
+                exe_path, err_status = resolve_executable(exe_name, self.state, stderr=self.stderr)
+                if exe_path is None:
+                    return err_status
+                overrides = {a.name: a.value for a in node.assignments}
+                env = self.state.export_env(overrides=overrides)
+                try:
+                    with SavedFds() as saved:
+                        apply_redirects(
+                            node.redirects,
+                            saved,
+                            noclobber=self._noclobber_enabled(),
+                            cwd=self.state.cwd,
+                        )
+                        os.chdir(self.state.cwd)
+                        os.execve(exe_path, list(node.words), env)
+                except (RedirectError, OSError) as exc:
+                    print(f"carapace: {sanitize_display(str(exc))}", file=self.stderr)
+                    return 126
+        sub_exec = Executor(
+            self.state.clone_for_subshell(),
+            stdin=sys.stdin,
+            stdout=sys.stdout,
+            stderr=sys.stderr,
+        )
+        return sub_exec.execute_node(node)
+
     def execute_pipeline(self, pipe: Pipeline) -> int:
-        """Execute a Pipeline and apply ! negation if set."""
-        status = 0
-        for cmd in pipe.commands:
-            status = self.execute_node(cmd)
+        """Execute a single- or multi-stage Pipeline and apply ! negation if set."""
+        if len(pipe.commands) == 1:
+            status = self.execute_node(pipe.commands[0])
+        else:
+            prev_read: int | None = None
+            pids: list[int] = []
+            last_idx = len(pipe.commands) - 1
+            for idx, stage in enumerate(pipe.commands):
+                next_read: int | None = None
+                next_write: int | None = None
+                if idx < last_idx:
+                    next_read, next_write = os.pipe()
+                    set_cloexec(next_read)
+                    set_cloexec(next_write)
+
+                pid = os.fork()
+                if pid == 0:
+                    try:
+                        _restore_child_signals()
+                        if prev_read is not None:
+                            os.dup2(prev_read, 0)
+                            os.close(prev_read)
+                        if next_write is not None:
+                            os.dup2(next_write, 1)
+                            os.close(next_write)
+                        if next_read is not None:
+                            os.close(next_read)
+                        os._exit(self._run_pipeline_stage_child(stage))
+                    except BaseException:
+                        os._exit(1)
+
+                pids.append(pid)
+                if prev_read is not None:
+                    os.close(prev_read)
+                if next_write is not None:
+                    os.close(next_write)
+                prev_read = next_read
+
+            statuses = [wait_for_child(p) for p in pids]
+            reap_children()
+            if "pipefail" in self.state.options:
+                non_zero = [s for s in statuses if s != 0]
+                status = non_zero[-1] if non_zero else 0
+            else:
+                status = statuses[-1] if statuses else 0
+
         if pipe.negated:
             status = 1 if status == 0 else 0
         self.state.last_status = status
