@@ -111,3 +111,9 @@ New terms introduced in each phase are appended here in plain language.
 - **Property-Based Testing**: Checking general invariants (such as `sanitize_display()` never emitting raw control characters) across hundreds of randomly generated inputs.
 - **Crash-Path Testing**: Verifying that OS, filesystem, and syntax errors (`ENOENT`, `EACCES`, `EISDIR`, bad FDs, division by zero) produce clean POSIX exit codes without Python tracebacks.
 - **Code Coverage Gate**: Measuring executed source lines across the test suite with stdlib `trace` and requiring at least 85% line coverage.
+
+## Phase 14: Docs and Release
+
+- **PEP 517 Packaging (`pyproject.toml`)**: Standard Python build-system and metadata manifest declaring entry points (`carapace = carapace.__main__:main`), license, and zero runtime dependencies.
+- **Release Workflow (`.github/workflows/release.yml`)**: Automated CI pipeline triggered on `v*` tags that runs all tests and the >85% coverage gate before building and publishing release artifacts.
+- **Changelog (`CHANGELOG.md`)**: Chronological summary of user-facing features and security milestones for each release version (`0.1.0`).
