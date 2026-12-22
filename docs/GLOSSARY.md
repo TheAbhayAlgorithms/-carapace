@@ -80,3 +80,11 @@ New terms introduced in each phase are appended here in plain language.
 - **`SIGTSTP` / `SIGCONT`**: Signals used to suspend (`Ctrl-Z`) and resume (`fg` / `bg`) a job's process group.
 - **`SIGTTIN` / `SIGTTOU`**: Signals sent by the kernel when a background process group tries to read from or change settings on the controlling terminal.
 - **Job Specification (`%jobspec`)**: A shorthand reference to a job in `jobs`, `fg`, `bg`, `wait`, or `kill` (such as `%1`, `%+` for current, `%-` for previous, or `%sleep` by prefix).
+
+## Phase 10: Interactive Editing
+
+- **Bracketed Paste (`\x1b[?2004h`)**: A terminal mode that wraps pasted text in `\x1b[200~` ... `\x1b[201~` so multi-line pastes are treated as pasted input rather than immediately executing line by line.
+- **History Privacy Rules**: Saving history in a `0600` owner-only file while excluding blank lines, lines starting with whitespace, and commands matching secret patterns (`TOKEN=`, `API_KEY=`, etc.).
+- **Reverse Search (`Ctrl-R`)**: Incrementally searching backward through saved command history in `readline`.
+- **Safe Prompt**: Rendering `PS1`/`PS2` escapes (`\u`, `\h`, `\w`, `\$`) through `sanitize_display()` without evaluating command substitutions (`$(...)`) by default.
+- **Tab Completion**: Automatically completing builtins, `PATH` executables, filesystem paths, and `$VAR` names when pressing `Tab`.
