@@ -14,6 +14,7 @@ from carapace.builtins import (
 )
 from carapace.display import sanitize_display
 from carapace.explain import explain_command
+from carapace.jobs import JobSpecError
 from carapace.parser import ParseError
 from carapace.tokens import LexerError
 
@@ -96,21 +97,46 @@ def builtin_trap(args: Sequence[str], ctx: BuiltinContext) -> int:
 
 
 def builtin_wait(args: Sequence[str], ctx: BuiltinContext) -> int:
-    """Wait for child processes and return exit status."""
+    """Wait for child processes or %jobspecs and return exit status."""
+    table = getattr(ctx.executor, "job_table", None)
     if not args:
         while True:
             try:
-                pid, _ = os.waitpid(-1, 0)
+                pid, status = os.waitpid(-1, 0)
                 if pid == 0:
                     break
+                if table is not None:
+                    table.mark_process_status(pid, status)
             except ChildProcessError:
                 break
+        if table is not None:
+            for jid in [k for k, j in table.jobs.items() if j.is_completed()]:
+                table.remove_job(jid)
         return 0
     last = 0
-    for pid_str in args:
+    for target in args:
+        if target.startswith("%") and table is not None:
+            try:
+                job = table.get_job(target)
+            except JobSpecError as exc:
+                print(f"carapace: wait: {sanitize_display(str(exc))}", file=ctx.stderr)
+                last = 127
+                continue
+            for proc in job.processes:
+                if not proc.completed:
+                    try:
+                        _, status = os.waitpid(proc.pid, 0)
+                        table.mark_process_status(proc.pid, status)
+                    except ChildProcessError:
+                        proc.completed = True
+            last = job.exit_status()
+            table.remove_job(job.job_id)
+            continue
         try:
-            pid = int(pid_str)
+            pid = int(target)
             _, status = os.waitpid(pid, 0)
+            if table is not None:
+                table.mark_process_status(pid, status)
             last = os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)
         except (ValueError, ChildProcessError):
             last = 127
@@ -118,7 +144,7 @@ def builtin_wait(args: Sequence[str], ctx: BuiltinContext) -> int:
 
 
 def builtin_kill(args: Sequence[str], ctx: BuiltinContext) -> int:
-    """Send a signal to a process ID (default SIGTERM)."""
+    """Send a signal to a process ID or %jobspec (default SIGTERM)."""
     if not args:
         print("carapace: kill: usage: kill [-s sigspec] pid ...", file=ctx.stderr)
         return 2
@@ -127,6 +153,13 @@ def builtin_kill(args: Sequence[str], ctx: BuiltinContext) -> int:
     if args[0].startswith("-") and len(args[0]) > 1 and args[0][1:].isdigit():
         sig = signal.Signals(int(args[0][1:]))
         idx = 1
+    elif args[0].startswith("-") and len(args[0]) > 1 and not args[0].startswith("-s"):
+        sig_name = args[0][1:].upper()
+        if not sig_name.startswith("SIG"):
+            sig_name = "SIG" + sig_name
+        if hasattr(signal, sig_name):
+            sig = getattr(signal, sig_name)
+            idx = 1
     elif args[0] == "-s" and len(args) >= 2:
         sig_name = args[1].upper()
         if not sig_name.startswith("SIG"):
@@ -134,11 +167,16 @@ def builtin_kill(args: Sequence[str], ctx: BuiltinContext) -> int:
         sig = getattr(signal, sig_name, signal.SIGTERM)
         idx = 2
 
+    table = getattr(ctx.executor, "job_table", None)
     status = 0
     for target in args[idx:]:
         try:
-            os.kill(int(target), sig)
-        except (ValueError, OSError) as exc:
+            if target.startswith("%") and table is not None:
+                job = table.get_job(target)
+                os.killpg(job.pgid, sig)
+            else:
+                os.kill(int(target), sig)
+        except (ValueError, OSError, JobSpecError) as exc:
             print(
                 f"carapace: kill: ({sanitize_display(target)}): "
                 f"{sanitize_display(getattr(exc, 'strerror', None) or str(exc))}",

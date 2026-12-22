@@ -24,6 +24,7 @@ from carapace.builtins import (
     env_misc as _builtins_env_misc,  # noqa: F401
     introspect as _builtins_introspect,  # noqa: F401
     io as _builtins_io,  # noqa: F401
+    jobs as _builtins_jobs,  # noqa: F401
     nav as _builtins_nav,  # noqa: F401
     vars as _builtins_vars,  # noqa: F401
 )
