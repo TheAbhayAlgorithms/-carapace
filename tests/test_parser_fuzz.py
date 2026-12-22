@@ -57,9 +57,9 @@ class TestParserFuzz(unittest.TestCase):
     """Fuzz the lexer + parser with random token sequences and raw bytes."""
 
     def test_parser_never_crashes_on_random_fragment_sequences(self) -> None:
-        """Feed 500 seeded random shell inputs and allow only CommandList or syntax errors."""
+        """Feed 1500 seeded random shell inputs and allow only CommandList or syntax errors."""
         rng = random.Random(20261222)
-        for _ in range(500):
+        for _ in range(1500):
             length = rng.randint(0, 16)
             src = " ".join(rng.choice(_FRAGMENTS) for _ in range(length))
             try:
@@ -69,10 +69,10 @@ class TestParserFuzz(unittest.TestCase):
                 pass
 
     def test_parser_never_crashes_on_random_ascii_strings(self) -> None:
-        """Feed 200 random printable/control ASCII strings into parse()."""
+        """Feed 500 random printable/control ASCII strings into parse()."""
         rng = random.Random(42)
         alphabet = "abc123 \t\n;|&<>()'\"\\$#!{}[]"
-        for _ in range(200):
+        for _ in range(500):
             src = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 40)))
             try:
                 result = parse(src)

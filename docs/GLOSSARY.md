@@ -104,3 +104,10 @@ New terms introduced in each phase are appended here in plain language.
 - **Permission Gate (`!0022`)**: Refusing to execute a startup rc file unless it is a regular file owned by the current user with no group or world write bits set.
 - **Destructive-Pattern Guard**: A `--safe` mode check that prompts `[y/N]` before executing high-risk commands (`rm --recursive` on broad/root targets, `mkfs*`, `dd of=/dev/...`, `chmod -R ... /`).
 - **Alias Expansion**: Replacing a command's first word (`words[0]`) with its defined alias tokens before builtin/function/PATH lookup.
+
+## Phase 13: Hardening and Conformance
+
+- **Differential Testing**: Running the exact same script through Carapace and reference POSIX shells (`dash`, `bash --posix`) in isolated sandboxes and asserting identical output and exit status.
+- **Property-Based Testing**: Checking general invariants (such as `sanitize_display()` never emitting raw control characters) across hundreds of randomly generated inputs.
+- **Crash-Path Testing**: Verifying that OS, filesystem, and syntax errors (`ENOENT`, `EACCES`, `EISDIR`, bad FDs, division by zero) produce clean POSIX exit codes without Python tracebacks.
+- **Code Coverage Gate**: Measuring executed source lines across the test suite with stdlib `trace` and requiring at least 85% line coverage.
