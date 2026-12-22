@@ -167,17 +167,65 @@ class Parser:
             column=first.column,
         )
 
+    def _parse_and_or(self) -> AndOrList:
+        """Parse pipelines joined by && or ||."""
+        first = self._parse_pipeline()
+        rest: list[tuple[str, Pipeline]] = []
+        while self._peek().kind == TokenKind.OPERATOR and self._peek().value in ("&&", "||"):
+            op = self._advance().value
+            self._skip_newlines()
+            rest.append((op, self._parse_pipeline()))
+        return AndOrList(first=first, rest=rest)
+
+    def _at_list_stop(
+        self,
+        stop_ops: frozenset[str],
+        stop_words: frozenset[str],
+    ) -> bool:
+        """Return True if the current token terminates the current CommandList."""
+        tok = self._peek()
+        if tok.kind == TokenKind.EOF:
+            return True
+        if tok.kind == TokenKind.OPERATOR and tok.value in stop_ops:
+            return True
+        if tok.kind == TokenKind.WORD and not tok.quoted and tok.value in stop_words:
+            return True
+        return False
+
+    def _parse_list(
+        self,
+        stop_ops: frozenset[str] = frozenset(),
+        stop_words: frozenset[str] = frozenset(),
+    ) -> CommandList:
+        """Parse a sequence of AndOrLists separated by ;, &, or NEWLINE."""
+        items: list[ListItem] = []
+        self._skip_newlines()
+        while not self._at_list_stop(stop_ops, stop_words):
+            and_or = self._parse_and_or()
+            background = False
+            tok = self._peek()
+            if tok.kind == TokenKind.OPERATOR and tok.value in (";", "&"):
+                background = tok.value == "&"
+                self._advance()
+                items.append(ListItem(and_or=and_or, background=background))
+                self._skip_newlines()
+            elif tok.kind == TokenKind.NEWLINE:
+                items.append(ListItem(and_or=and_or, background=False))
+                self._skip_newlines()
+            else:
+                items.append(ListItem(and_or=and_or, background=False))
+                break
+        return CommandList(items=items)
+
     def parse(self) -> CommandList:
         """Parse the token stream into a top-level CommandList."""
-        self._skip_newlines()
-        if self._peek().kind == TokenKind.EOF:
-            return CommandList()
-        pipeline = self._parse_pipeline()
-        self._skip_newlines()
+        result = self._parse_list()
         if self._peek().kind != TokenKind.EOF:
             tok = self._peek()
-            raise ParseError(f"unexpected token {tok.value or tok.kind.name!r}", tok.line, tok.column)
-        return CommandList(items=[ListItem(and_or=AndOrList(first=pipeline))])
+            raise ParseError(
+                f"unexpected token {tok.value or tok.kind.name!r}", tok.line, tok.column
+            )
+        return result
 
 
 def parse(text: str) -> CommandList:
