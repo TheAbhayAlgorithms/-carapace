@@ -9,10 +9,12 @@ from carapace.ast import (
     Assignment,
     CommandList,
     CommandNode,
+    Group,
     ListItem,
     Pipeline,
     Redirect,
     SimpleCommand,
+    Subshell,
 )
 from carapace.lexer import tokenize
 from carapace.tokens import Token, TokenKind
@@ -144,8 +146,54 @@ class Parser:
             column=first.column,
         )
 
+    def _parse_trailing_redirects(self) -> list[Redirect]:
+        """Parse zero or more redirections following a compound command."""
+        redirects: list[Redirect] = []
+        while self._is_redirect_start():
+            redirects.append(self._parse_redirect())
+        return redirects
+
+    def _parse_subshell(self) -> Subshell:
+        """Parse a subshell: ( command_list )."""
+        start = self._advance()  # consume "("
+        body = self._parse_list(stop_ops=frozenset({")"}))
+        if not (self._peek().kind == TokenKind.OPERATOR and self._peek().value == ")"):
+            tok = self._peek()
+            raise ParseError("expected ')' to close subshell", tok.line, tok.column)
+        self._advance()
+        if not body.items:
+            raise ParseError("empty subshell", start.line, start.column)
+        return Subshell(
+            body=body,
+            redirects=self._parse_trailing_redirects(),
+            line=start.line,
+            column=start.column,
+        )
+
+    def _parse_group(self) -> Group:
+        """Parse a brace group: { command_list; }."""
+        start = self._advance()  # consume "{"
+        body = self._parse_list(stop_words=frozenset({"}",}))
+        tok = self._peek()
+        if not (tok.kind == TokenKind.WORD and not tok.quoted and tok.value == "}"):
+            raise ParseError("expected '}' to close group", tok.line, tok.column)
+        self._advance()
+        if not body.items:
+            raise ParseError("empty brace group", start.line, start.column)
+        return Group(
+            body=body,
+            redirects=self._parse_trailing_redirects(),
+            line=start.line,
+            column=start.column,
+        )
+
     def _parse_command(self) -> CommandNode:
-        """Parse a single command node (simple command for now)."""
+        """Parse a simple command or compound command."""
+        tok = self._peek()
+        if tok.kind == TokenKind.OPERATOR and tok.value == "(":
+            return self._parse_subshell()
+        if tok.kind == TokenKind.WORD and not tok.quoted and tok.value == "{":
+            return self._parse_group()
         return self._parse_simple_command()
 
     def _parse_pipeline(self) -> Pipeline:
