@@ -27,6 +27,7 @@ from carapace.builtins import (
     vars as _builtins_vars,  # noqa: F401
 )
 from carapace.display import sanitize_display
+from carapace.redirect import RedirectError, SavedFds, apply_redirects
 from carapace.safe import resolve_safe_path
 from carapace.variables import ReadonlyVariableError, ShellState
 
@@ -174,6 +175,10 @@ class Executor:
         self.stdout = stdout if stdout is not None else sys.stdout
         self.stderr = stderr if stderr is not None else sys.stderr
 
+    def _noclobber_enabled(self) -> bool:
+        """Return True if noclobber is enabled via set -C or safe_mode."""
+        return ("C" in self.state.options) or self.state.safe_mode
+
     def execute_simple_command(self, cmd: SimpleCommand) -> int:
         """Execute a SimpleCommand (assignments, builtin, or external) and update $?."""
         if not cmd.words:
@@ -187,20 +192,44 @@ class Executor:
                     )
                     self.state.last_status = 1
                     return 1
+            if cmd.redirects:
+                try:
+                    with SavedFds() as saved:
+                        apply_redirects(
+                            cmd.redirects,
+                            saved,
+                            noclobber=self._noclobber_enabled(),
+                            cwd=self.state.cwd,
+                        )
+                except RedirectError as exc:
+                    print(f"carapace: {exc}", file=self.stderr)
+                    self.state.last_status = 1
+                    return 1
             self.state.last_status = 0
             return 0
 
         exe_name = cmd.words[0]
         builtin_fn = lookup_builtin(exe_name)
         if builtin_fn is not None:
-            ctx = BuiltinContext(
-                state=self.state,
-                stdin=self.stdin,
-                stdout=self.stdout,
-                stderr=self.stderr,
-                executor=self,
-            )
-            status = builtin_fn(cmd.words[1:], ctx)
+            try:
+                with SavedFds() as saved:
+                    apply_redirects(
+                        cmd.redirects,
+                        saved,
+                        noclobber=self._noclobber_enabled(),
+                        cwd=self.state.cwd,
+                    )
+                    ctx = BuiltinContext(
+                        state=self.state,
+                        stdin=self.stdin,
+                        stdout=self.stdout,
+                        stderr=self.stderr,
+                        executor=self,
+                    )
+                    status = builtin_fn(cmd.words[1:], ctx)
+            except RedirectError as exc:
+                print(f"carapace: {exc}", file=self.stderr)
+                status = 1
             self.state.last_status = status
             return status
 
@@ -211,9 +240,20 @@ class Executor:
 
         overrides = {a.name: a.value for a in cmd.assignments}
         env = self.state.export_env(overrides=overrides)
-        pid = spawn_external(exe_path, cmd.words, env, cwd=self.state.cwd)
-        status = wait_for_child(pid)
-        reap_children()
+        try:
+            with SavedFds() as saved:
+                apply_redirects(
+                    cmd.redirects,
+                    saved,
+                    noclobber=self._noclobber_enabled(),
+                    cwd=self.state.cwd,
+                )
+                pid = spawn_external(exe_path, cmd.words, env, cwd=self.state.cwd)
+                status = wait_for_child(pid)
+                reap_children()
+        except RedirectError as exc:
+            print(f"carapace: {exc}", file=self.stderr)
+            status = 1
         self.state.last_status = status
         return status
 
@@ -239,7 +279,21 @@ class Executor:
         if isinstance(node, SimpleCommand):
             return self.execute_simple_command(node)
         if isinstance(node, Group):
-            return self.execute(node.body)
+            if not node.redirects:
+                return self.execute(node.body)
+            try:
+                with SavedFds() as saved:
+                    apply_redirects(
+                        node.redirects,
+                        saved,
+                        noclobber=self._noclobber_enabled(),
+                        cwd=self.state.cwd,
+                    )
+                    return self.execute(node.body)
+            except RedirectError as exc:
+                print(f"carapace: {exc}", file=self.stderr)
+                self.state.last_status = 1
+                return 1
         if isinstance(node, Subshell):
             return self.execute_subshell(node)
         raise NotImplementedError(f"Execution for {type(node).__name__} not yet implemented")
