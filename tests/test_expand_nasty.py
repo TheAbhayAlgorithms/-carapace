@@ -5,6 +5,7 @@ from __future__ import annotations
 import unittest
 
 from carapace.expand import expand_words
+from carapace.privacy import network_guard
 from carapace.variables import ShellState
 from tests.sandbox import Sandbox
 
@@ -33,6 +34,18 @@ class TestNastyFilenames(unittest.TestCase):
             self.assertEqual(len(warnings), 1)
             self.assertIn("-rf", warnings[0])
             self.assertNotIn("\x1b", warnings[0])
+
+    def test_expansion_makes_zero_network_calls_and_treats_env_as_plain_data(self) -> None:
+        """Verify expansion runs under network_guard and never executes env values."""
+        with Sandbox() as sb:
+            marker = sb.work / "should_not_run"
+            state = ShellState(env=sb.env)
+            state.cwd = str(sb.work)
+            state.set_var("PAYLOAD", f"$(touch {marker})")
+            with network_guard():
+                args, _ = expand_words(["$PAYLOAD"], state)
+            self.assertEqual(args, [f"$(touch", f"{marker})"])
+            self.assertFalse(marker.exists())
 
 
 if __name__ == "__main__":
