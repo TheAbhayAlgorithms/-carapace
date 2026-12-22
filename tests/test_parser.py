@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from carapace.ast import SimpleCommand
+from carapace.ast import Group, SimpleCommand, Subshell
 from carapace.parser import parse
 
 
@@ -56,6 +56,26 @@ class TestParserPipelinesAndLists(unittest.TestCase):
         self.assertEqual([op for op, _ in tree.items[0].and_or.rest], ["&&", "||"])
         self.assertTrue(tree.items[1].background)
         self.assertFalse(tree.items[2].background)
+
+
+class TestParserGroupsAndSubshells(unittest.TestCase):
+    """Test subshells ( ) and brace groups { } with redirections."""
+
+    def test_subshell_with_trailing_redirect(self) -> None:
+        """Verify ( ... ) parses inner CommandList and trailing redirection."""
+        tree = parse("(echo a; echo b) > out.txt")
+        node = tree.items[0].and_or.first.commands[0]
+        assert isinstance(node, Subshell)
+        self.assertEqual(len(node.body.items), 2)
+        self.assertEqual(node.redirects[0].op, ">")
+        self.assertEqual(node.redirects[0].target, "out.txt")
+
+    def test_brace_group_in_pipeline(self) -> None:
+        """Verify { ...; } parses inside a pipeline."""
+        tree = parse("{ echo a; echo b; } | cat")
+        pipe = tree.items[0].and_or.first
+        self.assertEqual(len(pipe.commands), 2)
+        self.assertIsInstance(pipe.commands[0], Group)
 
 
 if __name__ == "__main__":
