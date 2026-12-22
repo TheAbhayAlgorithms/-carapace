@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import signal
+import termios
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum
@@ -269,3 +271,124 @@ class JobTable:
             print(self.format_job(job), file=stderr)
             job.notified = True
             self.remove_job(jid)
+
+
+JOB_CONTROL_SIGNALS: tuple[int, ...] = (
+    signal.SIGINT,
+    signal.SIGQUIT,
+    signal.SIGTSTP,
+    signal.SIGTTIN,
+    signal.SIGTTOU,
+)
+
+
+def restore_child_signals() -> None:
+    """Restore default job-control and pipe signals in a child process."""
+    for sig in (*JOB_CONTROL_SIGNALS, signal.SIGPIPE):
+        signal.signal(sig, signal.SIG_DFL)
+
+
+def set_pgid_safe(pid: int, pgid: int) -> None:
+    """Set process group ID, ignoring benign parent/child exec races."""
+    try:
+        os.setpgid(pid, pgid)
+    except (PermissionError, ProcessLookupError, OSError):
+        pass
+
+
+class JobController:
+    """Manages shell process group, terminal ownership, and job-control signals."""
+
+    def __init__(self, terminal_fd: int | None = None) -> None:
+        """Initialize JobController; call init_interactive() for TTY sessions."""
+        self.terminal_fd: int | None = terminal_fd
+        self.interactive: bool = False
+        self.shell_pgid: int = os.getpgrp()
+        self.shell_tmodes: list[Any] | None = None
+
+    def init_interactive(self, terminal_fd: int = 0) -> bool:
+        """Put the interactive shell in its own process group and take the terminal.
+
+        Returns:
+            True if terminal job control was enabled, False if fd is not a TTY.
+        """
+        if not os.isatty(terminal_fd):
+            self.interactive = False
+            self.terminal_fd = None
+            return False
+
+        self.terminal_fd = terminal_fd
+        # Wait until we are in the foreground process group before taking control.
+        while True:
+            try:
+                fg_pgid = os.tcgetpgrp(terminal_fd)
+            except OSError:
+                self.interactive = False
+                return False
+            shell_pgid = os.getpgrp()
+            if fg_pgid == shell_pgid:
+                break
+            os.killpg(shell_pgid, signal.SIGTTIN)
+
+        # Ignore interactive job-control signals in the shell itself.
+        for sig in JOB_CONTROL_SIGNALS:
+            signal.signal(sig, signal.SIG_IGN)
+
+        # Put the shell in its own process group and claim the terminal.
+        pid = os.getpid()
+        set_pgid_safe(pid, pid)
+        self.shell_pgid = os.getpgrp()
+        try:
+            os.tcsetpgrp(terminal_fd, self.shell_pgid)
+            self.shell_tmodes = termios.tcgetattr(terminal_fd)
+        except (OSError, termios.error):
+            self.interactive = False
+            return False
+
+        self.interactive = True
+        return True
+
+    def give_terminal_to(self, pgid: int, tmodes: list[Any] | None = None) -> None:
+        """Hand controlling terminal ownership to pgid while ignoring SIGTTOU."""
+        if not self.interactive or self.terminal_fd is None:
+            return
+        prev_ttou = signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+        try:
+            try:
+                os.tcsetpgrp(self.terminal_fd, pgid)
+            except OSError:
+                return
+            if tmodes is not None:
+                try:
+                    termios.tcsetattr(self.terminal_fd, termios.TCSADRAIN, tmodes)
+                except termios.error:
+                    pass
+        finally:
+            signal.signal(signal.SIGTTOU, prev_ttou)
+
+    def take_terminal_back(self, job: Job | None = None) -> None:
+        """Reclaim the terminal for the shell and restore saved terminal settings."""
+        if not self.interactive or self.terminal_fd is None:
+            return
+        prev_ttou = signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+        try:
+            if job is not None:
+                try:
+                    job.tmodes = termios.tcgetattr(self.terminal_fd)
+                except termios.error:
+                    pass
+            try:
+                os.tcsetpgrp(self.terminal_fd, self.shell_pgid)
+            except OSError:
+                pass
+            if self.shell_tmodes is not None:
+                try:
+                    termios.tcsetattr(self.terminal_fd, termios.TCSADRAIN, self.shell_tmodes)
+                except termios.error:
+                    pass
+        finally:
+            signal.signal(signal.SIGTTOU, prev_ttou)
+
+    def send_sigcont(self, pgid: int) -> None:
+        """Send SIGCONT to every process in pgid."""
+        os.killpg(pgid, signal.SIGCONT)
