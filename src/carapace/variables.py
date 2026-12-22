@@ -65,9 +65,11 @@ class ShellState:
         return self.vars.get(name, default)
 
     def set_var(self, name: str, value: str, *, export: bool = False) -> None:
-        """Set a shell variable, enforcing readonly protection."""
+        """Set a shell variable, enforcing readonly protection and clearing hash on PATH."""
         if name in self.readonly:
             raise ReadonlyVariableError(f"{name}: readonly variable")
+        if name == "PATH":
+            self.command_hash.clear()
         self.vars[name] = value
         if export:
             self.exported.add(name)
@@ -83,6 +85,8 @@ class ShellState:
         """Remove a variable unless it is marked readonly."""
         if name in self.readonly:
             raise ReadonlyVariableError(f"{name}: readonly variable")
+        if name == "PATH":
+            self.command_hash.clear()
         self.vars.pop(name, None)
         self.exported.discard(name)
 
@@ -98,3 +102,22 @@ class ShellState:
         if overrides:
             env.update(overrides)
         return env
+
+    def clone_for_subshell(self) -> ShellState:
+        """Return an isolated copy of ShellState for subshell execution."""
+        child = ShellState(
+            env={},
+            safe_mode=self.safe_mode,
+            shell_name=self.shell_name,
+        )
+        child.vars = dict(self.vars)
+        child.exported = set(self.exported)
+        child.readonly = set(self.readonly)
+        child.positional = list(self.positional)
+        child.last_status = self.last_status
+        child.shell_pid = self.shell_pid
+        child.last_bg_pid = self.last_bg_pid
+        child.options = set(self.options)
+        child.command_hash = dict(self.command_hash)
+        child.cwd = self.cwd
+        return child
