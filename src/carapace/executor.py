@@ -3,12 +3,34 @@
 from __future__ import annotations
 
 import os
+import signal
 import sys
+from collections.abc import Mapping, Sequence
 from typing import TextIO
 
 from carapace.display import sanitize_display
 from carapace.safe import resolve_safe_path
 from carapace.variables import ShellState
+
+_CHILD_SIGNALS = (
+    signal.SIGINT,
+    signal.SIGQUIT,
+    signal.SIGTSTP,
+    signal.SIGTTIN,
+    signal.SIGTTOU,
+    signal.SIGPIPE,
+)
+
+
+def set_cloexec(fd: int) -> None:
+    """Mark a file descriptor close-on-exec so it does not leak to children."""
+    os.set_inheritable(fd, False)
+
+
+def _restore_child_signals() -> None:
+    """Restore default signal handlers inside a forked child before exec."""
+    for sig in _CHILD_SIGNALS:
+        signal.signal(sig, signal.SIG_DFL)
 
 
 def _is_executable_file(path: str) -> bool:
@@ -58,3 +80,27 @@ def resolve_executable(
 
     print(f"carapace: {sanitize_display(name)}: command not found", file=err)
     return None, 127
+
+
+def spawn_external(
+    exe_path: str,
+    argv: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    cwd: str | None = None,
+) -> int:
+    """Fork and execve an external program with an argument list only.
+
+    Returns:
+        Child process PID in the parent.
+    """
+    pid = os.fork()
+    if pid == 0:
+        try:
+            _restore_child_signals()
+            if cwd is not None:
+                os.chdir(cwd)
+            os.execve(exe_path, list(argv), dict(env))
+        except OSError:
+            os._exit(126)
+    return pid
