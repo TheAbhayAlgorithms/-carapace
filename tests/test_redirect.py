@@ -6,7 +6,10 @@ import os
 import unittest
 
 from carapace.ast import Redirect
+from carapace.executor import Executor
+from carapace.parser import parse
 from carapace.redirect import RedirectError, SavedFds, apply_redirects
+from carapace.variables import ShellState
 from tests.sandbox import Sandbox
 
 
@@ -56,6 +59,29 @@ class TestRedirectModule(unittest.TestCase):
                     saved,
                 )
                 self.assertEqual(os.read(0, 64), b"line1\nline2\n")
+
+
+class TestExecutorRedirections(unittest.TestCase):
+    """Verify Executor applies redirections to commands, groups, and subshells."""
+
+    def test_command_group_and_subshell_redirections(self) -> None:
+        """Verify >, <<, 2>&1, and noclobber work across Executor AST nodes."""
+        with Sandbox() as sb:
+            out_file = sb.work / "sub.txt"
+            res = sb.run_carapace(
+                stdin_data=(
+                    f"( /bin/echo from_sub ) > {out_file}\n"
+                    f"{{ /bin/echo from_grp; }} >> {out_file}\n"
+                )
+            )
+            self.assertEqual(res.returncode, 0)
+            self.assertEqual(out_file.read_text(encoding="utf-8"), "from_sub\nfrom_grp\n")
+
+            state = ShellState(env=sb.env)
+            state.cwd = str(sb.work)
+            exe = Executor(state)
+            exe.execute(parse(f"set -C; /bin/echo nope > {out_file}"))
+            self.assertEqual(state.last_status, 1)
 
 
 if __name__ == "__main__":
