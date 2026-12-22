@@ -126,6 +126,27 @@ class TestEditingPTY(unittest.TestCase):
             finally:
                 os.close(master_fd)
 
+    def test_pty_history_c_clears_file_and_memory(self) -> None:
+        """Verify history -c in an interactive PTY wipes the 0600 history file."""
+        with Sandbox() as sb:
+            master_fd, pid = _spawn_editing_pty(sb)
+            try:
+                _read_until(master_fd, "carapace$ ")
+                os.write(master_fd, b"echo before_clear\r")
+                _read_until(master_fd, "carapace$ ")
+                os.write(master_fd, b"history -c\r")
+                _read_until(master_fd, "carapace$ ")
+                os.write(master_fd, b" exit 0\r")
+                _read_until(master_fd, "\x1b[?2004l", timeout=2.0)
+                _, status = os.waitpid(pid, 0)
+                self.assertEqual(os.WEXITSTATUS(status), 0)
+
+                hist_file = sb.home / ".carapace_history"
+                self.assertTrue(hist_file.exists())
+                self.assertEqual(hist_file.read_text(encoding="utf-8"), "")
+            finally:
+                os.close(master_fd)
+
 
 if __name__ == "__main__":
     unittest.main()
