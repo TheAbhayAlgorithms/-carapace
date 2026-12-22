@@ -71,3 +71,12 @@ New terms introduced in each phase are appended here in plain language.
 - **Command Substitution (`$(...)`)**: Running a command in a subshell connected by `os.pipe()` and substituting its standard output (minus trailing newlines).
 - **Arithmetic Expansion (`$((...))`)**: Evaluating integer expressions using a dedicated recursive-descent parser without `eval` or `exec`.
 - **Quote Removal**: The final expansion step that strips syntactic `'...'`, `"..."`, and `\` quote delimiters after splitting and globbing.
+
+## Phase 9: Job Control
+
+- **Process Group (`pgid`)**: A numbered group of related processes (such as every stage of a pipeline) that can receive terminal signals together via `os.killpg()`.
+- **Controlling Terminal (`tcgetpgrp` / `tcsetpgrp`)**: The terminal device attached to a session; only the foreground process group may read keyboard input and receive `Ctrl-C`/`Ctrl-Z`.
+- **`WUNTRACED`**: A `waitpid()` flag telling the parent shell to return not only when a child exits, but also when it is stopped by a signal (`SIGTSTP`).
+- **`SIGTSTP` / `SIGCONT`**: Signals used to suspend (`Ctrl-Z`) and resume (`fg` / `bg`) a job's process group.
+- **`SIGTTIN` / `SIGTTOU`**: Signals sent by the kernel when a background process group tries to read from or change settings on the controlling terminal.
+- **Job Specification (`%jobspec`)**: A shorthand reference to a job in `jobs`, `fg`, `bg`, `wait`, or `kill` (such as `%1`, `%+` for current, `%-` for previous, or `%sleep` by prefix).

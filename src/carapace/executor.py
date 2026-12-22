@@ -24,11 +24,19 @@ from carapace.builtins import (
     env_misc as _builtins_env_misc,  # noqa: F401
     introspect as _builtins_introspect,  # noqa: F401
     io as _builtins_io,  # noqa: F401
+    jobs as _builtins_jobs,  # noqa: F401
     nav as _builtins_nav,  # noqa: F401
     vars as _builtins_vars,  # noqa: F401
 )
 from carapace.display import sanitize_display
 from carapace.expand import ExpansionError, expand_heredoc_body, expand_scalar, expand_words
+from carapace.jobs import (
+    Job,
+    JobController,
+    JobStatus,
+    JobTable,
+    set_pgid_safe,
+)
 from carapace.parser import ParseError, parse
 from carapace.redirect import RedirectError, SavedFds, apply_redirects
 from carapace.tokens import LexerError
@@ -111,6 +119,8 @@ def spawn_external(
     env: Mapping[str, str],
     *,
     cwd: str | None = None,
+    pgid: int | None = None,
+    set_pgid: bool = False,
 ) -> int:
     """Fork and execve an external program with an argument list only.
 
@@ -121,11 +131,17 @@ def spawn_external(
     if pid == 0:
         try:
             _restore_child_signals()
+            if set_pgid:
+                target_pgid = os.getpid() if pgid is None else pgid
+                set_pgid_safe(0, target_pgid)
             if cwd is not None:
                 os.chdir(cwd)
             os.execve(exe_path, list(argv), dict(env))
         except OSError:
             os._exit(126)
+    if set_pgid:
+        target_pgid = pid if pgid is None else pgid
+        set_pgid_safe(pid, target_pgid)
     return pid
 
 
@@ -172,12 +188,45 @@ class Executor:
         stdin: TextIO | None = None,
         stdout: TextIO | None = None,
         stderr: TextIO | None = None,
+        job_table: JobTable | None = None,
+        job_controller: JobController | None = None,
+        in_child: bool = False,
     ) -> None:
         """Initialize the executor with a ShellState and I/O streams."""
         self.state = state if state is not None else ShellState()
         self.stdin = stdin if stdin is not None else sys.stdin
         self.stdout = stdout if stdout is not None else sys.stdout
         self.stderr = stderr if stderr is not None else sys.stderr
+        self.job_table = job_table if job_table is not None else JobTable()
+        self.job_controller = job_controller if job_controller is not None else JobController()
+        self._in_child = in_child
+
+    def wait_foreground_job(self, job: Job) -> int:
+        """Give terminal to job, wait with WUNTRACED, and reclaim terminal."""
+        self.job_controller.give_terminal_to(job.pgid, job.tmodes)
+        try:
+            while not job.is_completed() and not job.is_stopped():
+                try:
+                    pid, raw_status = os.waitpid(-job.pgid, os.WUNTRACED)
+                except InterruptedError:
+                    continue
+                except ChildProcessError:
+                    for proc in job.processes:
+                        if not proc.completed and not proc.stopped:
+                            proc.completed = True
+                    job.status = JobStatus.DONE
+                    break
+                self.job_table.mark_process_status(pid, raw_status)
+        finally:
+            self.job_controller.take_terminal_back(job if job.is_stopped() else None)
+
+        if job.is_stopped():
+            job.background = False
+            print(f"\n{self.job_table.format_job(job)}", file=self.stderr)
+            return job.exit_status()
+        status = job.exit_status()
+        self.job_table.remove_job(job.job_id)
+        return status
 
     def _noclobber_enabled(self) -> bool:
         """Return True if noclobber is enabled via set -C or safe_mode."""
@@ -314,8 +363,19 @@ class Executor:
                     noclobber=self._noclobber_enabled(),
                     cwd=self.state.cwd,
                 )
-                pid = spawn_external(exe_path, words, env, cwd=self.state.cwd)
-                status = wait_for_child(pid)
+                use_jc = self.job_controller.interactive and not self._in_child
+                pid = spawn_external(
+                    exe_path,
+                    words,
+                    env,
+                    cwd=self.state.cwd,
+                    set_pgid=use_jc,
+                )
+                if use_jc:
+                    job = self.job_table.add_job(pid, " ".join(words), [pid], background=False)
+                    status = self.wait_foreground_job(job)
+                else:
+                    status = wait_for_child(pid)
                 reap_children()
         except RedirectError as exc:
             print(f"carapace: {exc}", file=self.stderr)
@@ -325,10 +385,13 @@ class Executor:
 
     def execute_subshell(self, node: Subshell) -> int:
         """Execute a Subshell in a forked child process, isolating vars and cwd."""
+        use_jc = self.job_controller.interactive and not self._in_child
         pid = os.fork()
         if pid == 0:
             try:
                 _restore_child_signals()
+                if use_jc:
+                    set_pgid_safe(0, os.getpid())
                 sub_state = self.state.clone_for_subshell()
                 if node.redirects:
                     with SavedFds() as saved:
@@ -338,10 +401,10 @@ class Executor:
                             noclobber=self._noclobber_enabled(),
                             cwd=sub_state.cwd,
                         )
-                        sub_exec = Executor(sub_state, stderr=self.stderr)
+                        sub_exec = Executor(sub_state, stderr=self.stderr, in_child=True)
                         code = sub_exec.execute(node.body)
                 else:
-                    sub_exec = Executor(sub_state, stderr=self.stderr)
+                    sub_exec = Executor(sub_state, stderr=self.stderr, in_child=True)
                     code = sub_exec.execute(node.body)
                 os._exit(code)
             except RedirectError as exc:
@@ -349,7 +412,12 @@ class Executor:
                 os._exit(1)
             except BaseException:
                 os._exit(1)
-        status = wait_for_child(pid)
+        if use_jc:
+            set_pgid_safe(pid, pid)
+            job = self.job_table.add_job(pid, "(subshell)", [pid], background=False)
+            status = self.wait_foreground_job(job)
+        else:
+            status = wait_for_child(pid)
         reap_children()
         self.state.last_status = status
         return status
@@ -416,6 +484,8 @@ class Executor:
         else:
             prev_read: int | None = None
             pids: list[int] = []
+            pgid: int | None = None
+            use_jc = self.job_controller.interactive and not self._in_child
             last_idx = len(pipe.commands) - 1
             for idx, stage in enumerate(pipe.commands):
                 next_read: int | None = None
@@ -429,6 +499,9 @@ class Executor:
                 if pid == 0:
                     try:
                         _restore_child_signals()
+                        if use_jc:
+                            child_pgid = os.getpid() if pgid is None else pgid
+                            set_pgid_safe(0, child_pgid)
                         if prev_read is not None:
                             os.dup2(prev_read, 0)
                             os.close(prev_read)
@@ -441,6 +514,10 @@ class Executor:
                     except BaseException:
                         os._exit(1)
 
+                if pgid is None:
+                    pgid = pid
+                if use_jc:
+                    set_pgid_safe(pid, pgid)
                 pids.append(pid)
                 if prev_read is not None:
                     os.close(prev_read)
@@ -448,7 +525,21 @@ class Executor:
                     os.close(next_write)
                 prev_read = next_read
 
-            statuses = [wait_for_child(p) for p in pids]
+            if use_jc and pgid is not None:
+                job = self.job_table.add_job(pgid, "pipeline", pids, background=False)
+                self.wait_foreground_job(job)
+                statuses = [
+                    (
+                        os.WEXITSTATUS(p.status)
+                        if p.status is not None and os.WIFEXITED(p.status)
+                        else (128 + os.WTERMSIG(p.status) if p.status is not None and os.WIFSIGNALED(p.status) else 1)
+                    )
+                    for p in job.processes
+                ]
+                if job.is_stopped():
+                    statuses = [job.exit_status()]
+            else:
+                statuses = [wait_for_child(p) for p in pids]
             reap_children()
             if "pipefail" in self.state.options:
                 non_zero = [s for s in statuses if s != 0]
@@ -473,9 +564,53 @@ class Executor:
         self.state.last_status = status
         return status
 
+    def _summarize_and_or(self, and_or: AndOrList) -> str:
+        """Return a short human-readable summary of an AndOrList for job listings."""
+        first_cmd = and_or.first.commands[0] if and_or.first.commands else None
+        if isinstance(first_cmd, SimpleCommand) and first_cmd.words:
+            summary = " ".join(first_cmd.words)
+        elif isinstance(first_cmd, Subshell):
+            summary = "(subshell)"
+        elif isinstance(first_cmd, Group):
+            summary = "{ ...; }"
+        else:
+            summary = "job"
+        if len(and_or.first.commands) > 1 or and_or.rest:
+            summary += " ..."
+        return summary
+
+    def execute_background(self, and_or: AndOrList) -> int:
+        """Launch an AndOrList asynchronously in its own process group and update $!."""
+        pid = os.fork()
+        if pid == 0:
+            try:
+                _restore_child_signals()
+                set_pgid_safe(0, os.getpid())
+                sub_state = self.state.clone_for_subshell()
+                sub_exec = Executor(sub_state, stderr=self.stderr, in_child=True)
+                os._exit(sub_exec.execute_and_or(and_or))
+            except BaseException:
+                os._exit(1)
+
+        set_pgid_safe(pid, pid)
+        job = self.job_table.add_job(
+            pid,
+            self._summarize_and_or(and_or),
+            [pid],
+            background=True,
+        )
+        self.state.last_bg_pid = pid
+        if self.job_controller.interactive:
+            print(f"[{job.job_id}] {job.pgid}", file=self.stderr)
+        self.state.last_status = 0
+        return 0
+
     def execute(self, cmd_list: CommandList) -> int:
         """Execute a top-level CommandList and return the final exit status."""
         status = self.state.last_status
         for item in cmd_list.items:
-            status = self.execute_and_or(item.and_or)
+            if item.background:
+                status = self.execute_background(item.and_or)
+            else:
+                status = self.execute_and_or(item.and_or)
         return status

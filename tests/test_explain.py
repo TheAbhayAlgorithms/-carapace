@@ -60,6 +60,15 @@ class TestExplainTokens(unittest.TestCase):
             self.assertIn("'a', 'b'", res.stdout)
             self.assertFalse(marker.exists())
 
+    def test_explain_shows_background_and_foreground_job_control(self) -> None:
+        """Verify --explain summarizes foreground vs background (&) items."""
+        with Sandbox() as sb:
+            res = sb.run_carapace(["--explain", "sleep 1 & echo hi"])
+            self.assertEqual(res.returncode, 0)
+            self.assertIn("Job control:", res.stdout)
+            self.assertIn("Item[0]: background (new pgid, updates $!)", res.stdout)
+            self.assertIn("Item[1]: foreground", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

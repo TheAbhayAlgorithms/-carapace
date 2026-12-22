@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import sys
 from typing import TextIO
 
@@ -38,9 +39,16 @@ def run_repl(
     err_stream = stderr if stderr is not None else sys.stderr
     exec_engine = executor if executor is not None else Executor(stderr=err_stream)
     interactive = in_stream.isatty()
+    if interactive:
+        try:
+            exec_engine.job_controller.init_interactive(in_stream.fileno())
+        except (AttributeError, OSError, io.UnsupportedOperation):
+            pass
     buffer = ""
 
     while True:
+        if not buffer:
+            exec_engine.job_table.notify_completed(err_stream)
         if interactive:
             out_stream.write(prompt if not buffer else "> ")
             out_stream.flush()

@@ -139,8 +139,24 @@ def format_expansions(cmd_list: CommandList, state: ShellState | None = None) ->
     return "\n".join(lines)
 
 
+def format_jobs_plan(cmd_list: CommandList) -> str:
+    """Summarize foreground vs background process-group execution for each list item."""
+    if not cmd_list.items:
+        return "Job control:\n  <none>"
+    lines: list[str] = ["Job control:"]
+    for idx, item in enumerate(cmd_list.items):
+        mode = "background (new pgid, updates $!)" if item.background else "foreground"
+        lines.append(f"  Item[{idx}]: {mode}")
+    return "\n".join(lines)
+
+
 def explain_command(text: str, state: ShellState | None = None) -> str:
     """Tokenize, parse, and preview expansions without executing anything."""
     tokens = tokenize(text)
     tree = Parser(tokens).parse()
-    return f"{format_tokens(tokens)}\n\n{format_ast(tree)}\n\n{format_expansions(tree, state)}"
+    return (
+        f"{format_tokens(tokens)}\n\n"
+        f"{format_ast(tree)}\n\n"
+        f"{format_expansions(tree, state)}\n\n"
+        f"{format_jobs_plan(tree)}"
+    )
