@@ -5,8 +5,14 @@ from __future__ import annotations
 import os
 import stat
 from pathlib import Path
+from typing import TYPE_CHECKING, TextIO
 
 from carapace.display import sanitize_display
+from carapace.parser import ParseError, parse
+from carapace.tokens import LexerError
+
+if TYPE_CHECKING:
+    from carapace.executor import Executor
 
 
 def check_rc_file_safety(
@@ -49,3 +55,49 @@ def check_rc_file_safety(
         )
 
     return True, None
+
+
+def default_rc_path(home: str | Path | None = None) -> Path | None:
+    """Return ~/.carapacerc path if HOME is known, else None."""
+    if home is not None:
+        return Path(home) / ".carapacerc"
+    env_home = os.environ.get("HOME")
+    if env_home:
+        return Path(env_home) / ".carapacerc"
+    return None
+
+
+def load_rc_file(
+    executor: Executor,
+    path: Path | None = None,
+    *,
+    stderr: TextIO | None = None,
+) -> bool:
+    """Load and execute an rc file only if it passes ownership and 0600/0644 safety checks.
+
+    Returns:
+        True if the rc file was loaded and executed, False if missing or rejected.
+    """
+    rc_path = path if path is not None else default_rc_path(executor.state.get("HOME"))
+    if rc_path is None:
+        return False
+
+    safe, warning = check_rc_file_safety(rc_path)
+    if not safe:
+        if warning is not None and stderr is not None:
+            print(warning, file=stderr)
+        return False
+
+    try:
+        content = rc_path.read_text(encoding="utf-8")
+        tree = parse(content)
+        if tree.items:
+            executor.execute(tree)
+        return True
+    except (OSError, LexerError, ParseError) as exc:
+        if stderr is not None:
+            print(
+                f"carapace: {sanitize_display(str(rc_path))}: {sanitize_display(str(exc))}",
+                file=stderr,
+            )
+        return False
