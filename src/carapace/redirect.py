@@ -108,3 +108,41 @@ def apply_redirects(
             finally:
                 if opened != target_fd:
                     os.close(opened)
+        elif redir.op in (">&", "<&"):
+            saved.save(target_fd)
+            if redir.target == "-":
+                try:
+                    os.close(target_fd)
+                except OSError:
+                    pass
+                continue
+            try:
+                src_fd = int(redir.target)
+            except ValueError as exc:
+                raise RedirectError(
+                    f"{sanitize_display(redir.target)}: ambiguous redirect"
+                ) from exc
+            try:
+                os.dup2(src_fd, target_fd)
+            except OSError as exc:
+                raise RedirectError(
+                    f"{src_fd}: {sanitize_display(exc.strerror or 'Bad file descriptor')}"
+                ) from exc
+        elif redir.op == "&>":
+            path = _resolve_target(redir.target, cwd)
+            try:
+                opened = _open_file_for_op(">", path, noclobber=noclobber)
+            except OSError as exc:
+                if isinstance(exc, RedirectError):
+                    raise
+                raise RedirectError(
+                    f"{sanitize_display(redir.target)}: {sanitize_display(exc.strerror or str(exc))}"
+                ) from exc
+            try:
+                saved.save(1)
+                saved.save(2)
+                os.dup2(opened, 1)
+                os.dup2(opened, 2)
+            finally:
+                if opened not in (1, 2):
+                    os.close(opened)
