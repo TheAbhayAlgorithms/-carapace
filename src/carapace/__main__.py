@@ -84,7 +84,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     if ns.explain is not None:
         try:
-            print(explain_command(str(ns.explain)))
+            explain_state = ShellState(safe_mode=bool(ns.safe))
+            print(explain_command(str(ns.explain), state=explain_state))
             return 0
         except (LexerError, ParseError) as exc:
             print(f"carapace: syntax error: {sanitize_display(str(exc))}", file=sys.stderr)

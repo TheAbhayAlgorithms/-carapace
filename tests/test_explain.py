@@ -80,6 +80,16 @@ class TestExplainTokens(unittest.TestCase):
             self.assertEqual(ign.returncode, 0)
             self.assertIn("ignored (leading space, blank, or secret pattern)", ign.stdout)
 
+    def test_explain_reports_safe_mode_checks(self) -> None:
+        """Verify --safe --explain highlights noclobber and destructive guards."""
+        with Sandbox() as sb:
+            cmd = " ".join(["rm", "--recursive", "*"]) + "; echo hi > out.txt"
+            res = sb.run_carapace(["--safe", "--explain", cmd])
+            self.assertEqual(res.returncode, 0)
+            self.assertIn("Safety checks:", res.stdout)
+            self.assertIn("destructive guard:", res.stdout)
+            self.assertIn("noclobber:", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
