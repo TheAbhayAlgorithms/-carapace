@@ -8,6 +8,7 @@ from carapace.ast import (
     AndOrList,
     Assignment,
     CommandList,
+    CommandNode,
     ListItem,
     Pipeline,
     Redirect,
@@ -143,17 +144,39 @@ class Parser:
             column=first.column,
         )
 
+    def _parse_command(self) -> CommandNode:
+        """Parse a single command node (simple command for now)."""
+        return self._parse_simple_command()
+
+    def _parse_pipeline(self) -> Pipeline:
+        """Parse an optional ! negation followed by one or more | commands."""
+        first = self._peek()
+        negated = False
+        if first.kind == TokenKind.WORD and first.value == "!" and not first.quoted:
+            negated = True
+            self._advance()
+        commands: list[CommandNode] = [self._parse_command()]
+        while self._peek().kind == TokenKind.OPERATOR and self._peek().value == "|":
+            self._advance()
+            self._skip_newlines()
+            commands.append(self._parse_command())
+        return Pipeline(
+            commands=commands,
+            negated=negated,
+            line=first.line,
+            column=first.column,
+        )
+
     def parse(self) -> CommandList:
         """Parse the token stream into a top-level CommandList."""
         self._skip_newlines()
         if self._peek().kind == TokenKind.EOF:
             return CommandList()
-        cmd = self._parse_simple_command()
+        pipeline = self._parse_pipeline()
         self._skip_newlines()
         if self._peek().kind != TokenKind.EOF:
             tok = self._peek()
             raise ParseError(f"unexpected token {tok.value or tok.kind.name!r}", tok.line, tok.column)
-        pipeline = Pipeline(commands=[cmd], line=cmd.line, column=cmd.column)
         return CommandList(items=[ListItem(and_or=AndOrList(first=pipeline))])
 
 
