@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from pathlib import Path
+
+from carapace.display import sanitize_display
 
 SAFE_DEFAULT_PATH = "/usr/bin:/bin"
 _DANGEROUS_ENV_KEYS = frozenset({"BASH_ENV", "ENV"})
@@ -53,3 +56,44 @@ def sanitize_environment(raw_env: Mapping[str, str]) -> dict[str, str]:
             continue
         clean[key] = value
     return clean
+
+
+def resolve_safe_path(
+    raw_path: str | None,
+    *,
+    safe_mode: bool = True,
+) -> tuple[list[str], list[str]]:
+    """Parse PATH into search directories according to Carapace's PATH policy.
+
+    If PATH is unset, falls back to SAFE_DEFAULT_PATH (/usr/bin:/bin).
+    In safe_mode, empty entries (which mean CWD in POSIX) and relative entries
+    are ignored and produce sanitized warnings.
+
+    Args:
+        raw_path: Value of the PATH environment variable, or None if unset.
+        safe_mode: Whether to strip empty and relative PATH entries.
+
+    Returns:
+        Tuple of (accepted_directories, warning_messages).
+    """
+    if raw_path is None:
+        return SAFE_DEFAULT_PATH.split(":"), []
+
+    entries = raw_path.split(":")
+    accepted: list[str] = []
+    warnings: list[str] = []
+
+    for entry in entries:
+        if entry == "":
+            if safe_mode:
+                warnings.append("carapace: ignoring empty PATH entry (current directory)")
+            continue
+        if not Path(entry).is_absolute():
+            if safe_mode:
+                warnings.append(
+                    f"carapace: ignoring relative PATH entry {sanitize_display(entry)!r}"
+                )
+                continue
+        accepted.append(entry)
+
+    return accepted, warnings
