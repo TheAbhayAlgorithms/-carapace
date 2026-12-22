@@ -2,7 +2,53 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from carapace.tokens import LexerError, Token, TokenKind
+
+
+@dataclass
+class _PendingHereDoc:
+    """Tracks a here-document marker waiting for its body after the next newline."""
+
+    delimiter: str
+    strip_tabs: bool
+    quoted: bool
+    line: int
+    col: int
+
+
+def _unquote_delimiter(raw: str) -> tuple[str, bool]:
+    """Remove quote/backslash markers from a here-doc delimiter and report if quoted."""
+    out: list[str] = []
+    was_quoted = False
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if ch == "'":
+            was_quoted = True
+            i += 1
+            while i < len(raw) and raw[i] != "'":
+                out.append(raw[i])
+                i += 1
+            i += 1
+        elif ch == '"':
+            was_quoted = True
+            i += 1
+            while i < len(raw) and raw[i] != '"':
+                if raw[i] == "\\" and i + 1 < len(raw) and raw[i + 1] in ('"', "\\", "$", "`"):
+                    i += 1
+                out.append(raw[i])
+                i += 1
+            i += 1
+        elif ch == "\\" and i + 1 < len(raw):
+            was_quoted = True
+            out.append(raw[i + 1])
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out), was_quoted
 
 OPERATORS: tuple[str, ...] = (
     "<<-",
@@ -177,9 +223,34 @@ class Lexer:
             return Token(TokenKind.IO_NUMBER, word, start_line, start_col)
         return Token(TokenKind.WORD, word, start_line, start_col, quoted=quoted)
 
+    def _read_heredoc_body(self, spec: _PendingHereDoc) -> Token:
+        """Read lines until the matching here-doc delimiter line is found."""
+        body_line = self.line
+        collected: list[str] = []
+        while self.pos < self.length:
+            line_chars: list[str] = []
+            while self.pos < self.length and self._peek() != "\n":
+                line_chars.append(self._advance())
+            if self._peek() == "\n":
+                self._advance()
+            raw_line = "".join(line_chars)
+            candidate = raw_line.lstrip("\t") if spec.strip_tabs else raw_line
+            if candidate == spec.delimiter:
+                body = "".join(f"{ln}\n" for ln in collected)
+                return Token(TokenKind.HEREDOC_BODY, body, body_line, 1, quoted=spec.quoted)
+            collected.append(candidate)
+        raise LexerError(
+            f"unterminated here-document (wanted {spec.delimiter!r})",
+            spec.line,
+            spec.col,
+        )
+
     def tokenize(self) -> list[Token]:
         """Tokenize the entire input string and append an EOF token."""
         tokens: list[Token] = []
+        pending_heredocs: list[_PendingHereDoc] = []
+        expect_delim_spec: tuple[bool, int, int] | None = None
+
         while self.pos < self.length:
             ch = self._peek()
             if ch == "\\" and self._peek(1) == "\n":
@@ -192,16 +263,38 @@ class Lexer:
                 line, col = self.line, self.col
                 self._advance()
                 tokens.append(Token(TokenKind.NEWLINE, "\n", line, col))
+                if pending_heredocs:
+                    for spec in pending_heredocs:
+                        tokens.append(self._read_heredoc_body(spec))
+                    pending_heredocs.clear()
                 continue
             if ch == "#":
                 self._skip_comment()
                 continue
             op = self._match_operator()
             if op is not None:
-                tokens.append(self._read_operator(op))
+                tok = self._read_operator(op)
+                tokens.append(tok)
+                if op in ("<<", "<<-"):
+                    expect_delim_spec = (op == "<<-", tok.line, tok.col)
                 continue
-            tokens.append(self._read_word())
+            word_tok = self._read_word()
+            tokens.append(word_tok)
+            if expect_delim_spec is not None and word_tok.kind == TokenKind.WORD:
+                strip_tabs, h_line, h_col = expect_delim_spec
+                delim, was_quoted = _unquote_delimiter(word_tok.value)
+                pending_heredocs.append(
+                    _PendingHereDoc(delim, strip_tabs, was_quoted, h_line, h_col)
+                )
+                expect_delim_spec = None
 
+        if pending_heredocs:
+            first = pending_heredocs[0]
+            raise LexerError(
+                f"unterminated here-document (wanted {first.delimiter!r})",
+                first.line,
+                first.col,
+            )
         tokens.append(Token(TokenKind.EOF, "", self.line, self.col))
         return tokens
 
