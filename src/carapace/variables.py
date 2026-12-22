@@ -39,6 +39,9 @@ class ShellState:
         self.last_bg_pid: int | None = None
         self.options: set[str] = set()
         self.command_hash: dict[str, str] = {}
+        self.aliases: dict[str, str] = {}
+        self.traps: dict[str, str] = {}
+        self.history_entries: list[str] = []
         self.cwd: str = os.getcwd()
 
     def get(self, name: str, default: str | None = None) -> str | None:
@@ -119,5 +122,8 @@ class ShellState:
         child.last_bg_pid = self.last_bg_pid
         child.options = set(self.options)
         child.command_hash = dict(self.command_hash)
+        child.aliases = dict(self.aliases)
+        child.traps = dict(self.traps)
+        child.history_entries = list(self.history_entries)
         child.cwd = self.cwd
         return child
