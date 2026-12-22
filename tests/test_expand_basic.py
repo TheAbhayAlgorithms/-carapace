@@ -5,6 +5,10 @@ from __future__ import annotations
 import unittest
 
 from carapace.expand.brace import expand_braces
+from carapace.expand.parameter import ExpansionError, expand_braced_param
+from carapace.expand.tilde import expand_tilde
+from carapace.variables import ShellState
+from tests.sandbox import Sandbox
 
 
 class TestBraceExpansion(unittest.TestCase):
@@ -21,6 +25,43 @@ class TestBraceExpansion(unittest.TestCase):
         self.assertEqual(expand_braces("'{a,b}'"), ["'{a,b}'"])
         self.assertEqual(expand_braces('"{a,b}"'), ['"{a,b}"'])
         self.assertEqual(expand_braces("${x:-a,b}"), ["${x:-a,b}"])
+
+
+class TestTildeAndParameterExpansion(unittest.TestCase):
+    """Verify tilde expansion and all POSIX ${...} parameter forms."""
+
+    def test_tilde_expansion(self) -> None:
+        """Verify ~ and ~/path expand using HOME while quoted/named stays literal."""
+        with Sandbox() as sb:
+            state = ShellState(env=sb.env)
+            self.assertEqual(expand_tilde("~", state), str(sb.home))
+            self.assertEqual(expand_tilde("~/docs", state), str(sb.home / "docs"))
+            self.assertEqual(expand_tilde("'~'", state), "'~'")
+
+    def test_parameter_modifiers_length_and_trimming(self) -> None:
+        """Verify :-, :=, :?, :+, #, %, %%, #, ##, and nounset."""
+        with Sandbox() as sb:
+            state = ShellState(env=sb.env)
+            state.set_var("FILE", "archive.tar.gz")
+            state.set_var("EMPTY", "")
+
+            self.assertEqual(expand_braced_param("MISSING:-def", state), "def")
+            self.assertEqual(expand_braced_param("EMPTY:-def", state), "def")
+            self.assertEqual(expand_braced_param("ASSIGN:=val", state), "val")
+            self.assertEqual(state.get("ASSIGN"), "val")
+            self.assertEqual(expand_braced_param("FILE:+yes", state), "yes")
+            self.assertEqual(expand_braced_param("#FILE", state), "14")
+            self.assertEqual(expand_braced_param("FILE%.gz", state), "archive.tar")
+            self.assertEqual(expand_braced_param("FILE%%.*", state), "archive")
+            self.assertEqual(expand_braced_param("FILE#*.", state), "tar.gz")
+            self.assertEqual(expand_braced_param("FILE##*.", state), "gz")
+
+            with self.assertRaises(ExpansionError):
+                expand_braced_param("MISSING:?must be set", state)
+
+            state.options.add("u")
+            with self.assertRaises(ExpansionError):
+                expand_braced_param("UNBOUND", state)
 
 
 if __name__ == "__main__":
