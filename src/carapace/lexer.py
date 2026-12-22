@@ -78,21 +78,35 @@ class Lexer:
         """Read a word token until unquoted whitespace, newline, or operator."""
         start_line, start_col = self.line, self.col
         chars: list[str] = []
+        quoted = False
         while self.pos < self.length:
             ch = self._peek()
+            if ch == "\\":
+                nxt = self._peek(1)
+                if nxt == "\n":
+                    self._advance(2)
+                    continue
+                quoted = True
+                chars.append(self._advance())
+                if nxt != "":
+                    chars.append(self._advance())
+                continue
             if ch in (" ", "\t", "\n") or ch in OPERATOR_STARTS:
                 break
             chars.append(self._advance())
         word = "".join(chars)
-        if word.isdigit() and self._peek() in ("<", ">"):
+        if not quoted and word.isdigit() and self._peek() in ("<", ">"):
             return Token(TokenKind.IO_NUMBER, word, start_line, start_col)
-        return Token(TokenKind.WORD, word, start_line, start_col)
+        return Token(TokenKind.WORD, word, start_line, start_col, quoted=quoted)
 
     def tokenize(self) -> list[Token]:
         """Tokenize the entire input string and append an EOF token."""
         tokens: list[Token] = []
         while self.pos < self.length:
             ch = self._peek()
+            if ch == "\\" and self._peek(1) == "\n":
+                self._advance(2)
+                continue
             if ch in (" ", "\t"):
                 self._advance()
                 continue
