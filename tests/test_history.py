@@ -6,7 +6,9 @@ import os
 import stat
 import unittest
 
+from carapace.executor import Executor
 from carapace.history import HistoryStore
+from carapace.parser import parse
 from tests.sandbox import Sandbox
 
 
@@ -56,6 +58,21 @@ class TestHistoryStore(unittest.TestCase):
             store.clear(state_history=state_hist)
             self.assertEqual(store.entries, [])
             self.assertEqual(state_hist, [])
+            self.assertEqual(hist_path.read_text(encoding="utf-8"), "")
+
+    def test_builtin_history_c_clears_backing_file(self) -> None:
+        """Verify running history -c via Executor clears HistoryStore and 0600 file."""
+        with Sandbox() as sb:
+            hist_path = sb.home / ".carapace_history"
+            store = HistoryStore(hist_path)
+            ex = Executor(history_store=store)
+            store.record("echo one", state_history=ex.state.history_entries)
+            self.assertEqual(hist_path.read_text(encoding="utf-8"), "echo one\n")
+
+            status = ex.execute(parse("history -c"))
+            self.assertEqual(status, 0)
+            self.assertEqual(store.entries, [])
+            self.assertEqual(ex.state.history_entries, [])
             self.assertEqual(hist_path.read_text(encoding="utf-8"), "")
 
 
