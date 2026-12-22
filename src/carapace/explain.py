@@ -23,6 +23,8 @@ from carapace.expand import ExpansionError, expand_words
 from carapace.history import HistoryStore
 from carapace.lexer import tokenize
 from carapace.parser import Parser
+from carapace.safe import check_destructive_command
+from carapace.variables import ShellState
 from carapace.tokens import Token
 from carapace.variables import ShellState
 
@@ -158,6 +160,31 @@ def format_history_policy(text: str) -> str:
     return f"History:\n  {status}"
 
 
+def format_safe_checks(cmd_list: CommandList, state: ShellState | None = None) -> str:
+    """Report --safe / noclobber / destructive-command checks without executing."""
+    st = state if state is not None else ShellState()
+    notes: list[str] = []
+    noclobber = st.safe_mode or ("C" in st.options)
+    for item in cmd_list.items:
+        pipelines = [item.and_or.first] + [p for _, p in item.and_or.rest]
+        for pipe in pipelines:
+            for node in pipe.commands:
+                if isinstance(node, SimpleCommand):
+                    if node.words:
+                        try:
+                            expanded, _ = expand_words(node.words, st, cmd_runner=None)
+                        except ExpansionError:
+                            expanded = list(node.words)
+                        reason = check_destructive_command(expanded)
+                        if reason is not None:
+                            notes.append(f"  destructive guard: {sanitize_display(reason)}")
+                    if noclobber and any(r.op == ">" for r in node.redirects):
+                        notes.append("  noclobber: '>' will refuse to overwrite existing files")
+    if not notes:
+        notes.append("  <none>")
+    return "Safety checks:\n" + "\n".join(notes)
+
+
 def explain_command(text: str, state: ShellState | None = None) -> str:
     """Tokenize, parse, and preview expansions without executing anything."""
     tokens = tokenize(text)
@@ -167,5 +194,6 @@ def explain_command(text: str, state: ShellState | None = None) -> str:
         f"{format_ast(tree)}\n\n"
         f"{format_expansions(tree, state)}\n\n"
         f"{format_jobs_plan(tree)}\n\n"
-        f"{format_history_policy(text)}"
+        f"{format_history_policy(text)}\n\n"
+        f"{format_safe_checks(tree, state)}"
     )

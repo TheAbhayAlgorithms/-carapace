@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TextIO
 
 from carapace.builtins import ShellExit
+from carapace.config import load_rc_file
 from carapace.display import sanitize_display
 from carapace.editing import ReadlineSession
 from carapace.executor import Executor
@@ -24,6 +25,8 @@ def run_repl(
     stderr: TextIO | None = None,
     prompt: str | None = None,
     executor: Executor | None = None,
+    *,
+    load_rc: bool = True,
 ) -> int:
     """Read lines in a loop, parse and execute them, and exit on EOF (Ctrl-D).
 
@@ -48,6 +51,8 @@ def run_repl(
             exec_engine.job_controller.init_interactive(in_stream.fileno())
         except (AttributeError, OSError, io.UnsupportedOperation):
             pass
+        if load_rc:
+            load_rc_file(exec_engine, stderr=err_stream)
         if exec_engine.history_store.path is None:
             home = exec_engine.state.get("HOME")
             if home:

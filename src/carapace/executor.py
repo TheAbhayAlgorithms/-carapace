@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import shlex
 import signal
 import sys
 from collections.abc import Mapping, Sequence
@@ -56,7 +57,7 @@ from carapace.jobs import (
 from carapace.parser import ParseError, parse
 from carapace.redirect import RedirectError, SavedFds, apply_redirects
 from carapace.tokens import LexerError
-from carapace.safe import resolve_safe_path
+from carapace.safe import check_destructive_command, resolve_safe_path
 from carapace.variables import ReadonlyVariableError, ShellState
 
 _CHILD_SIGNALS = (
@@ -352,6 +353,31 @@ class Executor:
         if "x" in self.state.options:
             trace_parts = [f"{name}={val}" for name, val in assignments] + list(words)
             print(f"+ {sanitize_display(' '.join(trace_parts))}", file=self.stderr)
+
+        seen_aliases: set[str] = set()
+        while words and words[0] in self.state.aliases and words[0] not in seen_aliases:
+            alias_name = words[0]
+            seen_aliases.add(alias_name)
+            try:
+                alias_parts = shlex.split(self.state.aliases[alias_name])
+            except ValueError:
+                break
+            if not alias_parts:
+                break
+            words = alias_parts + words[1:]
+
+        if self.state.safe_mode:
+            reason = check_destructive_command(words)
+            if reason is not None:
+                self.stderr.write(
+                    f"carapace: --safe: confirm {reason} ({sanitize_display(' '.join(words))}) [y/N]: "
+                )
+                self.stderr.flush()
+                reply = self.stdin.readline()
+                if reply.strip().lower() not in ("y", "yes"):
+                    print("carapace: --safe: aborted destructive command", file=self.stderr)
+                    self.state.last_status = 1
+                    return 1
 
         exe_name = words[0]
         builtin_fn = lookup_builtin(exe_name)

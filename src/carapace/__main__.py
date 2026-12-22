@@ -44,6 +44,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Enable strict safe mode (PATH filtering, noclobber, destructive guards).",
     )
     parser.add_argument(
+        "--norc",
+        action="store_true",
+        help="Do not load ~/.carapacerc on interactive startup.",
+    )
+    parser.add_argument(
         "--explain",
         metavar="COMMAND",
         help="Print tokens/parse/expansions for COMMAND without executing it.",
@@ -79,7 +84,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     if ns.explain is not None:
         try:
-            print(explain_command(str(ns.explain)))
+            explain_state = ShellState(safe_mode=bool(ns.safe))
+            print(explain_command(str(ns.explain), state=explain_state))
             return 0
         except (LexerError, ParseError) as exc:
             print(f"carapace: syntax error: {sanitize_display(str(exc))}", file=sys.stderr)
@@ -99,7 +105,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 127 if isinstance(exc, FileNotFoundError) else 126
     state = ShellState(safe_mode=bool(ns.safe))
-    return run_repl(executor=Executor(state=state))
+    return run_repl(executor=Executor(state=state), load_rc=not bool(ns.norc))
 
 
 if __name__ == "__main__":
