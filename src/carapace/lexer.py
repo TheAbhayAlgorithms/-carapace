@@ -74,6 +74,37 @@ class Lexer:
         self._advance(len(op))
         return Token(TokenKind.OPERATOR, op, start_line, start_col)
 
+    def _read_single_quoted(self, chars: list[str]) -> None:
+        """Consume a single-quoted span into chars, raising LexerError if unterminated."""
+        q_line, q_col = self.line, self.col
+        chars.append(self._advance())
+        while self.pos < self.length:
+            ch = self._advance()
+            chars.append(ch)
+            if ch == "'":
+                return
+        raise LexerError("unterminated single quote", q_line, q_col)
+
+    def _read_double_quoted(self, chars: list[str]) -> None:
+        """Consume a double-quoted span into chars, raising LexerError if unterminated."""
+        q_line, q_col = self.line, self.col
+        chars.append(self._advance())
+        while self.pos < self.length:
+            ch = self._peek()
+            if ch == "\\":
+                nxt = self._peek(1)
+                if nxt == "\n":
+                    self._advance(2)
+                    continue
+                chars.append(self._advance())
+                if nxt != "":
+                    chars.append(self._advance())
+                continue
+            chars.append(self._advance())
+            if ch == '"':
+                return
+        raise LexerError("unterminated double quote", q_line, q_col)
+
     def _read_word(self) -> Token:
         """Read a word token until unquoted whitespace, newline, or operator."""
         start_line, start_col = self.line, self.col
@@ -81,6 +112,14 @@ class Lexer:
         quoted = False
         while self.pos < self.length:
             ch = self._peek()
+            if ch == "'":
+                quoted = True
+                self._read_single_quoted(chars)
+                continue
+            if ch == '"':
+                quoted = True
+                self._read_double_quoted(chars)
+                continue
             if ch == "\\":
                 nxt = self._peek(1)
                 if nxt == "\n":
