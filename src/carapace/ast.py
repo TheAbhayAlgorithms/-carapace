@@ -60,7 +60,17 @@ class Group:
     column: int = 1
 
 
-CommandNode = Union[SimpleCommand, Subshell, Group]
+CommandNode = Union[
+    SimpleCommand,
+    Subshell,
+    Group,
+    "IfClause",
+    "WhileClause",
+    "UntilClause",
+    "ForClause",
+    "CaseClause",
+    "FunctionDef",
+]
 
 
 @dataclass(frozen=True)
@@ -94,3 +104,77 @@ class CommandList:
     """Top-level list of sequential or backgrounded commands."""
 
     items: list[ListItem] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class IfClause:
+    """An if/elif/else/fi conditional compound command."""
+
+    branches: list[tuple[CommandList, CommandList]]
+    else_body: CommandList | None = None
+    redirects: list[Redirect] = field(default_factory=list)
+    line: int = 1
+    column: int = 1
+
+
+@dataclass(frozen=True)
+class WhileClause:
+    """A while condition do body done loop."""
+
+    condition: CommandList
+    body: CommandList
+    redirects: list[Redirect] = field(default_factory=list)
+    line: int = 1
+    column: int = 1
+
+
+@dataclass(frozen=True)
+class UntilClause:
+    """An until condition do body done loop."""
+
+    condition: CommandList
+    body: CommandList
+    redirects: list[Redirect] = field(default_factory=list)
+    line: int = 1
+    column: int = 1
+
+
+@dataclass(frozen=True)
+class ForClause:
+    """A for name [in words...] do body done loop."""
+
+    name: str
+    words: list[str] | None
+    body: CommandList
+    redirects: list[Redirect] = field(default_factory=list)
+    line: int = 1
+    column: int = 1
+
+
+@dataclass(frozen=True)
+class CaseItem:
+    """A single pattern) body ;; arm inside a case statement."""
+
+    patterns: list[str]
+    body: CommandList
+
+
+@dataclass(frozen=True)
+class CaseClause:
+    """A case word in ... esac compound command."""
+
+    word: str
+    items: list[CaseItem] = field(default_factory=list)
+    redirects: list[Redirect] = field(default_factory=list)
+    line: int = 1
+    column: int = 1
+
+
+@dataclass(frozen=True)
+class FunctionDef:
+    """A shell function definition: name() body."""
+
+    name: str
+    body: CommandNode
+    line: int = 1
+    column: int = 1
