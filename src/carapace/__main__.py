@@ -7,6 +7,7 @@ import sys
 from collections.abc import Sequence
 
 from carapace import __version__
+from carapace.repl import run_repl
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -39,7 +40,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     parser = build_parser()
     parser.parse_args(argv)
-    return 0
+    return run_repl()
 
 
 if __name__ == "__main__":
