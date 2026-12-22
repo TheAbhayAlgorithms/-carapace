@@ -23,5 +23,7 @@ jobs:
         run: ruff check src tests
       - name: Type-check with mypy
         run: mypy --strict src
-      - name: Run tests
-        run: pytest
+      - name: Run tests and coverage gate
+        run: |
+          PYTHONPATH=src python3 -m unittest discover -s tests -v
+          PYTHONPATH=src python3 scripts/check_coverage.py
