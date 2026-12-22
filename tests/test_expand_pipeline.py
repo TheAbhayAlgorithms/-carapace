@@ -1,0 +1,56 @@
+"""Tests for IFS field splitting, pathname globbing, and quote removal."""
+
+from __future__ import annotations
+
+import unittest
+
+from carapace.executor import Executor
+from carapace.expand import expand_words, remove_quotes
+from carapace.parser import parse
+from carapace.variables import ShellState
+from tests.sandbox import Sandbox
+
+
+class TestExpansionPipeline(unittest.TestCase):
+    """Verify POSIX expansion order: splitting, globbing, and quote removal."""
+
+    def test_field_splitting_respects_quotes(self) -> None:
+        """Verify unquoted $X splits on IFS while "$X" stays a single argument."""
+        with Sandbox() as sb:
+            state = ShellState(env=sb.env)
+            state.cwd = str(sb.work)
+            state.set_var("X", "one  two\tthree")
+
+            unquoted, _ = expand_words(["$X"], state)
+            quoted, _ = expand_words(['"$X"'], state)
+            self.assertEqual(unquoted, ["one", "two", "three"])
+            self.assertEqual(quoted, ["one  two\tthree"])
+
+    def test_globbing_and_nested_command_sub_quoting(self) -> None:
+        """Verify *.txt globs, set -f disables globbing, and "$(echo "*")" stays literal."""
+        with Sandbox() as sb:
+            (sb.work / "a.txt").write_text("1", encoding="utf-8")
+            (sb.work / "b.txt").write_text("2", encoding="utf-8")
+            state = ShellState(env=sb.env)
+            state.cwd = str(sb.work)
+
+            def runner(cmd_text: str, sub_state: ShellState) -> int:
+                return Executor(sub_state).execute(parse(cmd_text))
+
+            args, _ = expand_words(["*.txt"], state, cmd_runner=runner)
+            self.assertEqual(args, ["a.txt", "b.txt"])
+
+            nested, _ = expand_words(['"$(/bin/echo *)"'], state, cmd_runner=runner)
+            self.assertEqual(nested, ["*"])
+
+            state.options.add("f")
+            noglob_args, _ = expand_words(["*.txt"], state, cmd_runner=runner)
+            self.assertEqual(noglob_args, ["*.txt"])
+
+    def test_quote_removal_helper(self) -> None:
+        """Verify remove_quotes strips quotes and backslash escapes."""
+        self.assertEqual(remove_quotes(r'''"a\"b" 'c\d' e\ f'''), 'a"b c\\d e f')
+
+
+if __name__ == "__main__":
+    unittest.main()
