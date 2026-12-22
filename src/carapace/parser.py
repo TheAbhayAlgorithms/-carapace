@@ -10,11 +10,14 @@ from carapace.ast import (
     CommandList,
     CommandNode,
     Group,
+    IfClause,
     ListItem,
     Pipeline,
     Redirect,
     SimpleCommand,
     Subshell,
+    UntilClause,
+    WhileClause,
 )
 from carapace.lexer import tokenize
 from carapace.tokens import Token, TokenKind
@@ -187,13 +190,69 @@ class Parser:
             column=start.column,
         )
 
+    def _is_word(self, word: str) -> bool:
+        """Return True if the current token is an unquoted WORD matching word."""
+        tok = self._peek()
+        return tok.kind == TokenKind.WORD and not tok.quoted and tok.value == word
+
+    def _expect_word(self, word: str) -> Token:
+        """Consume an expected reserved word or raise ParseError."""
+        tok = self._peek()
+        if not self._is_word(word):
+            raise ParseError(f"expected {word!r}", tok.line, tok.column)
+        return self._advance()
+
+    def _parse_if(self) -> IfClause:
+        """Parse if cond then body [elif cond then body]* [else body] fi."""
+        start = self._advance()  # consume "if"
+        branches: list[tuple[CommandList, CommandList]] = []
+        cond = self._parse_list(stop_words=frozenset({"then"}))
+        self._expect_word("then")
+        body = self._parse_list(stop_words=frozenset({"elif", "else", "fi"}))
+        branches.append((cond, body))
+        while self._is_word("elif"):
+            self._advance()
+            elif_cond = self._parse_list(stop_words=frozenset({"then"}))
+            self._expect_word("then")
+            elif_body = self._parse_list(stop_words=frozenset({"elif", "else", "fi"}))
+            branches.append((elif_cond, elif_body))
+        else_body: CommandList | None = None
+        if self._is_word("else"):
+            self._advance()
+            else_body = self._parse_list(stop_words=frozenset({"fi"}))
+        self._expect_word("fi")
+        return IfClause(
+            branches=branches,
+            else_body=else_body,
+            redirects=self._parse_trailing_redirects(),
+            line=start.line,
+            column=start.column,
+        )
+
+    def _parse_loop(self, keyword: str) -> WhileClause | UntilClause:
+        """Parse while/until condition do body done."""
+        start = self._advance()
+        cond = self._parse_list(stop_words=frozenset({"do"}))
+        self._expect_word("do")
+        body = self._parse_list(stop_words=frozenset({"done"}))
+        self._expect_word("done")
+        redirects = self._parse_trailing_redirects()
+        if keyword == "while":
+            return WhileClause(cond, body, redirects, start.line, start.column)
+        return UntilClause(cond, body, redirects, start.line, start.column)
+
     def _parse_command(self) -> CommandNode:
         """Parse a simple command or compound command."""
         tok = self._peek()
         if tok.kind == TokenKind.OPERATOR and tok.value == "(":
             return self._parse_subshell()
-        if tok.kind == TokenKind.WORD and not tok.quoted and tok.value == "{":
-            return self._parse_group()
+        if tok.kind == TokenKind.WORD and not tok.quoted:
+            if tok.value == "{":
+                return self._parse_group()
+            if tok.value == "if":
+                return self._parse_if()
+            if tok.value in ("while", "until"):
+                return self._parse_loop(tok.value)
         return self._parse_simple_command()
 
     def _parse_pipeline(self) -> Pipeline:
