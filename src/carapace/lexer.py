@@ -4,6 +4,27 @@ from __future__ import annotations
 
 from carapace.tokens import LexerError, Token, TokenKind
 
+OPERATORS: tuple[str, ...] = (
+    "<<-",
+    "&&",
+    "||",
+    ";;",
+    "<<",
+    ">>",
+    "<&",
+    ">&",
+    "<>",
+    "&>",
+    "|",
+    ";",
+    "&",
+    "<",
+    ">",
+    "(",
+    ")",
+)
+OPERATOR_STARTS = frozenset(op[0] for op in OPERATORS)
+
 
 class Lexer:
     """Break shell input text into a stream of typed tokens."""
@@ -40,16 +61,32 @@ class Lexer:
         while self.pos < self.length and self._peek() != "\n":
             self._advance()
 
+    def _match_operator(self) -> str | None:
+        """Return the longest matching operator at the current position, or None."""
+        for op in OPERATORS:
+            if self.text.startswith(op, self.pos):
+                return op
+        return None
+
+    def _read_operator(self, op: str) -> Token:
+        """Consume a matched operator and return an OPERATOR token."""
+        start_line, start_col = self.line, self.col
+        self._advance(len(op))
+        return Token(TokenKind.OPERATOR, op, start_line, start_col)
+
     def _read_word(self) -> Token:
-        """Read a word token until unquoted whitespace or newline."""
+        """Read a word token until unquoted whitespace, newline, or operator."""
         start_line, start_col = self.line, self.col
         chars: list[str] = []
         while self.pos < self.length:
             ch = self._peek()
-            if ch in (" ", "\t", "\n"):
+            if ch in (" ", "\t", "\n") or ch in OPERATOR_STARTS:
                 break
             chars.append(self._advance())
-        return Token(TokenKind.WORD, "".join(chars), start_line, start_col)
+        word = "".join(chars)
+        if word.isdigit() and self._peek() in ("<", ">"):
+            return Token(TokenKind.IO_NUMBER, word, start_line, start_col)
+        return Token(TokenKind.WORD, word, start_line, start_col)
 
     def tokenize(self) -> list[Token]:
         """Tokenize the entire input string and append an EOF token."""
@@ -66,6 +103,10 @@ class Lexer:
                 continue
             if ch == "#":
                 self._skip_comment()
+                continue
+            op = self._match_operator()
+            if op is not None:
+                tokens.append(self._read_operator(op))
                 continue
             tokens.append(self._read_word())
 
