@@ -384,7 +384,11 @@ class Executor:
 
             statuses = [wait_for_child(p) for p in pids]
             reap_children()
-            status = statuses[-1] if statuses else 0
+            if "pipefail" in self.state.options:
+                non_zero = [s for s in statuses if s != 0]
+                status = non_zero[-1] if non_zero else 0
+            else:
+                status = statuses[-1] if statuses else 0
 
         if pipe.negated:
             status = 1 if status == 0 else 0
