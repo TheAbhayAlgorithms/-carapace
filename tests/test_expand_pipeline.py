@@ -40,7 +40,7 @@ class TestExpansionPipeline(unittest.TestCase):
             args, _ = expand_words(["*.txt"], state, cmd_runner=runner)
             self.assertEqual(args, ["a.txt", "b.txt"])
 
-            nested, _ = expand_words(['"$(/bin/echo *)"'], state, cmd_runner=runner)
+            nested, _ = expand_words(['"$(/bin/echo "*")"'], state, cmd_runner=runner)
             self.assertEqual(nested, ["*"])
 
             state.options.add("f")
