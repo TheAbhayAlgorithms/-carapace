@@ -10,3 +10,12 @@ New terms introduced in each phase are appended here in plain language.
 - **Entry Point**: The starting function (`carapace.__main__:main`) that Python runs when you invoke `python -m carapace` or the `carapace` command.
 - **Standard Library**: The modules built into Python itself (such as `argparse`, `sys`, `io`, `unittest`). Using only the standard library for the shell's core avoids trusting third-party runtime code.
 - **Conventional Commits**: A structured commit message format (`type(scope): summary`) that makes project history easy to read and audit.
+
+## Phase 2: Safety and Privacy Core
+
+- **Sandbox Harness**: An isolated temporary directory with fake `HOME`, minimal `PATH`, restrictive `umask`, timeouts, and resource limits where all command-running tests execute.
+- **AST Source Scan**: Walking Python's Abstract Syntax Tree (AST) to statically forbid dangerous calls (`os.system`, `eval`, `exec`, `shell=True`) across the codebase.
+- **Terminal Escape Injection**: A vulnerability where a malicious filename containing ANSI escape codes (like `\x1b[...`) rewrites or spoofs terminal output.
+- **Shellshock**: A historical shell vulnerability caused by importing executable function definitions from environment variables (`BASH_FUNC_*`).
+- **PATH Hijacking**: Placing `.` (empty entry) or a relative directory in `PATH` so an attacker's local binary runs instead of a system command.
+- **Umask**: A bitmask (such as `0077`) that strips default permissions when creating new files so group and other users cannot read or write them.
