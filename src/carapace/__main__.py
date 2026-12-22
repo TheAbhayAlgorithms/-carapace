@@ -8,6 +8,7 @@ from collections.abc import Sequence
 
 from carapace import __version__
 from carapace.repl import run_repl
+from carapace.safe import RootRefusalError, check_root_refusal
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -26,6 +27,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="version",
         version=f"carapace {__version__}",
     )
+    parser.add_argument(
+        "--allow-root",
+        action="store_true",
+        help="Allow starting Carapace when running as root (UID 0).",
+    )
     return parser
 
 
@@ -39,7 +45,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         Process exit status code.
     """
     parser = build_parser()
-    parser.parse_args(argv)
+    ns = parser.parse_args(argv)
+    try:
+        check_root_refusal(allow_root=bool(ns.allow_root))
+    except RootRefusalError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     return run_repl()
 
 
