@@ -8,7 +8,13 @@ import sys
 from collections.abc import Mapping, Sequence
 from typing import TextIO
 
-from carapace.ast import SimpleCommand
+from carapace.ast import (
+    AndOrList,
+    CommandList,
+    CommandNode,
+    Pipeline,
+    SimpleCommand,
+)
 from carapace.display import sanitize_display
 from carapace.safe import resolve_safe_path
 from carapace.variables import ReadonlyVariableError, ShellState
@@ -181,4 +187,39 @@ class Executor:
         status = wait_for_child(pid)
         reap_children()
         self.state.last_status = status
+        return status
+
+    def execute_node(self, node: CommandNode) -> int:
+        """Execute a single AST CommandNode."""
+        if isinstance(node, SimpleCommand):
+            return self.execute_simple_command(node)
+        raise NotImplementedError(f"Execution for {type(node).__name__} not yet implemented")
+
+    def execute_pipeline(self, pipe: Pipeline) -> int:
+        """Execute a Pipeline and apply ! negation if set."""
+        status = 0
+        for cmd in pipe.commands:
+            status = self.execute_node(cmd)
+        if pipe.negated:
+            status = 1 if status == 0 else 0
+        self.state.last_status = status
+        return status
+
+    def execute_and_or(self, and_or: AndOrList) -> int:
+        """Execute an AndOrList with short-circuit && and || semantics."""
+        status = self.execute_pipeline(and_or.first)
+        for op, pipe in and_or.rest:
+            if op == "&&" and status != 0:
+                continue
+            if op == "||" and status == 0:
+                continue
+            status = self.execute_pipeline(pipe)
+        self.state.last_status = status
+        return status
+
+    def execute(self, cmd_list: CommandList) -> int:
+        """Execute a top-level CommandList and return the final exit status."""
+        status = self.state.last_status
+        for item in cmd_list.items:
+            status = self.execute_and_or(item.and_or)
         return status
