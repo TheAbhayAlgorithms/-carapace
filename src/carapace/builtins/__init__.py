@@ -21,6 +21,24 @@ class ShellExit(BaseException):
         super().__init__(f"exit {code}")
 
 
+class LoopBreak(BaseException):
+    """Raised by the break builtin to exit N enclosing loops."""
+
+    def __init__(self, levels: int = 1) -> None:
+        """Initialize LoopBreak with positive loop count."""
+        self.levels = levels
+        super().__init__(f"break {levels}")
+
+
+class LoopContinue(BaseException):
+    """Raised by the continue builtin to advance N enclosing loops."""
+
+    def __init__(self, levels: int = 1) -> None:
+        """Initialize LoopContinue with positive loop count."""
+        self.levels = levels
+        super().__init__(f"continue {levels}")
+
+
 class ExecutorLike(Protocol):
     """Minimal protocol for running AST nodes from builtins like eval/source."""
 

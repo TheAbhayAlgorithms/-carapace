@@ -5,7 +5,13 @@ from __future__ import annotations
 import os
 from collections.abc import Sequence
 
-from carapace.builtins import BuiltinContext, ShellExit, register_builtin
+from carapace.builtins import (
+    BuiltinContext,
+    LoopBreak,
+    LoopContinue,
+    ShellExit,
+    register_builtin,
+)
 from carapace.display import sanitize_display
 from carapace.parser import ParseError, parse
 from carapace.safe import resolve_safe_path
@@ -117,9 +123,42 @@ def builtin_exec(args: Sequence[str], ctx: BuiltinContext) -> int:
     return 126
 
 
+def _parse_loop_levels(name: str, args: Sequence[str], ctx: BuiltinContext) -> int | None:
+    """Parse optional positive integer loop count for break/continue."""
+    if not args:
+        return 1
+    try:
+        n = int(args[0])
+    except ValueError:
+        print(f"carapace: {name}: {sanitize_display(args[0])}: numeric argument required", file=ctx.stderr)
+        return None
+    if n < 1:
+        print(f"carapace: {name}: {n}: loop count out of range", file=ctx.stderr)
+        return None
+    return n
+
+
+def builtin_break(args: Sequence[str], ctx: BuiltinContext) -> int:
+    """Exit N enclosing while/until/for loops."""
+    levels = _parse_loop_levels("break", args, ctx)
+    if levels is None:
+        return 1
+    raise LoopBreak(levels)
+
+
+def builtin_continue(args: Sequence[str], ctx: BuiltinContext) -> int:
+    """Continue to the next iteration of N enclosing loops."""
+    levels = _parse_loop_levels("continue", args, ctx)
+    if levels is None:
+        return 1
+    raise LoopContinue(levels)
+
+
 register_builtin("true", builtin_true)
 register_builtin("false", builtin_false)
 register_builtin("exit", builtin_exit, special=True)
+register_builtin("break", builtin_break, special=True)
+register_builtin("continue", builtin_continue, special=True)
 register_builtin("eval", builtin_eval, special=True)
 register_builtin(".", builtin_source, special=True)
 register_builtin("source", builtin_source)

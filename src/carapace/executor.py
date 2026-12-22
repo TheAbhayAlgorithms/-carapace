@@ -24,7 +24,12 @@ from carapace.ast import (
     UntilClause,
     WhileClause,
 )
-from carapace.builtins import BuiltinContext, lookup_builtin
+from carapace.builtins import (
+    BuiltinContext,
+    LoopBreak,
+    LoopContinue,
+    lookup_builtin,
+)
 from carapace.builtins import (
     control as _builtins_control,  # noqa: F401
     env_misc as _builtins_env_misc,  # noqa: F401
@@ -492,6 +497,96 @@ class Executor:
             self.state.last_status = 1
             return 1
 
+    def _run_loop_with_redirects(
+        self,
+        redirects: list[Redirect],
+        runner: object,
+    ) -> int:
+        """Apply optional loop redirections around a loop runner callable."""
+        if not redirects:
+            return runner()  # type: ignore[operator]
+        try:
+            expanded_redirs = self._expand_redirects(redirects)
+            with SavedFds() as saved:
+                apply_redirects(
+                    expanded_redirs,
+                    saved,
+                    noclobber=self._noclobber_enabled(),
+                    cwd=self.state.cwd,
+                )
+                return runner()  # type: ignore[operator]
+        except (RedirectError, ExpansionError) as exc:
+            print(f"carapace: {sanitize_display(str(exc))}", file=self.stderr)
+            self.state.last_status = 1
+            return 1
+
+    def execute_while_until(self, node: WhileClause | UntilClause) -> int:
+        """Execute a WhileClause (until=False) or UntilClause (until=True)."""
+        is_until = isinstance(node, UntilClause)
+
+        def _run() -> int:
+            status = 0
+            while True:
+                cond_status = self._eval_condition(node.condition)
+                should_run = (cond_status != 0) if is_until else (cond_status == 0)
+                if not should_run:
+                    break
+                try:
+                    status = self.execute(node.body)
+                except LoopContinue as cont:
+                    if cont.levels > 1:
+                        raise LoopContinue(cont.levels - 1) from None
+                    status = 0
+                    continue
+                except LoopBreak as brk:
+                    if brk.levels > 1:
+                        raise LoopBreak(brk.levels - 1) from None
+                    status = 0
+                    break
+            self.state.last_status = status
+            return status
+
+        return self._run_loop_with_redirects(node.redirects, _run)
+
+    def execute_for(self, node: ForClause) -> int:
+        """Execute a ForClause (for name [in words...] do body done)."""
+        def _run() -> int:
+            if node.words is None:
+                items = list(self.state.positional)
+            else:
+                try:
+                    items, warns = expand_words(
+                        node.words,
+                        self.state,
+                        cmd_runner=self._run_subshell_text,
+                    )
+                    for warn in warns:
+                        print(warn, file=self.stderr)
+                except ExpansionError as exc:
+                    print(f"carapace: {sanitize_display(str(exc))}", file=self.stderr)
+                    self.state.last_status = 1
+                    return 1
+
+            status = 0
+            for val in items:
+                self.state.set_var(node.name, val)
+                try:
+                    status = self.execute(node.body)
+                except LoopContinue as cont:
+                    if cont.levels > 1:
+                        raise LoopContinue(cont.levels - 1) from None
+                    status = 0
+                    continue
+                except LoopBreak as brk:
+                    if brk.levels > 1:
+                        raise LoopBreak(brk.levels - 1) from None
+                    status = 0
+                    break
+            self.state.last_status = status
+            return status
+
+        return self._run_loop_with_redirects(node.redirects, _run)
+
     def execute_node(self, node: CommandNode) -> int:
         """Execute a single AST CommandNode."""
         if isinstance(node, SimpleCommand):
@@ -502,6 +597,10 @@ class Executor:
             return self.execute_subshell(node)
         if isinstance(node, IfClause):
             return self.execute_if(node)
+        if isinstance(node, (WhileClause, UntilClause)):
+            return self.execute_while_until(node)
+        if isinstance(node, ForClause):
+            return self.execute_for(node)
         raise NotImplementedError(f"Execution for {type(node).__name__} not yet implemented")
 
     def _run_pipeline_stage_child(self, node: CommandNode) -> int:
