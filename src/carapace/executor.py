@@ -12,8 +12,10 @@ from carapace.ast import (
     AndOrList,
     CommandList,
     CommandNode,
+    Group,
     Pipeline,
     SimpleCommand,
+    Subshell,
 )
 from carapace.display import sanitize_display
 from carapace.safe import resolve_safe_path
@@ -189,10 +191,31 @@ class Executor:
         self.state.last_status = status
         return status
 
+    def execute_subshell(self, node: Subshell) -> int:
+        """Execute a Subshell in a forked child process, isolating vars and cwd."""
+        pid = os.fork()
+        if pid == 0:
+            try:
+                _restore_child_signals()
+                sub_state = self.state.clone_for_subshell()
+                sub_exec = Executor(sub_state, stderr=self.stderr)
+                code = sub_exec.execute(node.body)
+                os._exit(code)
+            except BaseException:
+                os._exit(1)
+        status = wait_for_child(pid)
+        reap_children()
+        self.state.last_status = status
+        return status
+
     def execute_node(self, node: CommandNode) -> int:
         """Execute a single AST CommandNode."""
         if isinstance(node, SimpleCommand):
             return self.execute_simple_command(node)
+        if isinstance(node, Group):
+            return self.execute(node.body)
+        if isinstance(node, Subshell):
+            return self.execute_subshell(node)
         raise NotImplementedError(f"Execution for {type(node).__name__} not yet implemented")
 
     def execute_pipeline(self, pipe: Pipeline) -> int:
