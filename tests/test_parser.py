@@ -4,7 +4,17 @@ from __future__ import annotations
 
 import unittest
 
-from carapace.ast import Group, SimpleCommand, Subshell
+from carapace.ast import (
+    CaseClause,
+    ForClause,
+    FunctionDef,
+    Group,
+    IfClause,
+    SimpleCommand,
+    Subshell,
+    UntilClause,
+    WhileClause,
+)
 from carapace.parser import parse
 
 
@@ -76,6 +86,41 @@ class TestParserGroupsAndSubshells(unittest.TestCase):
         pipe = tree.items[0].and_or.first
         self.assertEqual(len(pipe.commands), 2)
         self.assertIsInstance(pipe.commands[0], Group)
+
+
+class TestParserCompoundCommands(unittest.TestCase):
+    """Test if, while, until, for, case, and function definitions."""
+
+    def test_if_elif_else_fi(self) -> None:
+        """Verify if/elif/else/fi builds expected branch pairs and else_body."""
+        tree = parse("if true; then echo 1; elif false; then echo 2; else echo 3; fi")
+        node = tree.items[0].and_or.first.commands[0]
+        assert isinstance(node, IfClause)
+        self.assertEqual(len(node.branches), 2)
+        self.assertIsNotNone(node.else_body)
+
+    def test_while_and_until_loops(self) -> None:
+        """Verify while and until loops parse condition and body."""
+        w_node = parse("while false; do echo w; done").items[0].and_or.first.commands[0]
+        u_node = parse("until true; do echo u; done").items[0].and_or.first.commands[0]
+        self.assertIsInstance(w_node, WhileClause)
+        self.assertIsInstance(u_node, UntilClause)
+
+    def test_for_case_and_function_def(self) -> None:
+        """Verify for, case/esac, and function definitions parse cleanly."""
+        f_node = parse("for x in a b; do echo $x; done").items[0].and_or.first.commands[0]
+        assert isinstance(f_node, ForClause)
+        self.assertEqual((f_node.name, f_node.words), ("x", ["a", "b"]))
+
+        c_node = parse("case $x in a|b) echo ab;; *) echo other;; esac").items[0].and_or.first.commands[0]
+        assert isinstance(c_node, CaseClause)
+        self.assertEqual(c_node.items[0].patterns, ["a", "b"])
+        self.assertEqual(c_node.items[1].patterns, ["*"])
+
+        fn_node = parse("greet() { echo hi; }").items[0].and_or.first.commands[0]
+        assert isinstance(fn_node, FunctionDef)
+        self.assertEqual(fn_node.name, "greet")
+        self.assertIsInstance(fn_node.body, Group)
 
 
 if __name__ == "__main__":
