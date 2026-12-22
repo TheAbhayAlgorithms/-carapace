@@ -60,6 +60,15 @@ class TestFoundation(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(stdout.getvalue(), f"{DEFAULT_PROMPT}{DEFAULT_PROMPT}\n")
 
+    def test_repl_executes_command_and_recovers_from_syntax_error(self) -> None:
+        """Verify sandboxed carapace runs commands via stdin and recovers from syntax errors."""
+        with Sandbox() as sb:
+            marker = sb.work / "created_by_repl.txt"
+            res = sb.run_carapace(stdin_data=f"echo 'unclosed\ntouch {marker.name}\n")
+            self.assertEqual(res.returncode, 0)
+            self.assertIn("syntax error", res.stderr)
+            self.assertTrue(marker.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
