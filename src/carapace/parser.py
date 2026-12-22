@@ -6,13 +6,29 @@ from collections.abc import Sequence
 
 from carapace.ast import (
     AndOrList,
+    Assignment,
     CommandList,
     ListItem,
     Pipeline,
+    Redirect,
     SimpleCommand,
 )
 from carapace.lexer import tokenize
 from carapace.tokens import Token, TokenKind
+
+REDIR_OPS = frozenset({">", ">>", "<", "<>", "<&", ">&", "&>", "<<", "<<-"})
+
+
+def _split_assignment(word: str) -> tuple[str, str] | None:
+    """If word is a valid NAME=VALUE assignment, return (name, value), else None."""
+    if "=" not in word:
+        return None
+    name, value = word.split("=", 1)
+    if not name or not (name[0].isalpha() or name[0] == "_"):
+        return None
+    if not all(ch.isalnum() or ch == "_" for ch in name):
+        return None
+    return name, value
 
 
 class ParseError(ValueError):
@@ -32,6 +48,7 @@ class Parser:
         """Initialize the parser with a token stream ending in EOF."""
         self.tokens = list(tokens)
         self.pos = 0
+        self._pending_heredocs: list[Redirect] = []
 
     def _peek(self, offset: int = 0) -> Token:
         """Return token at current position + offset, clamped to EOF."""
@@ -48,20 +65,83 @@ class Parser:
         return tok
 
     def _skip_newlines(self) -> None:
-        """Skip any NEWLINE tokens at the current position."""
+        """Skip NEWLINE tokens and attach any following HEREDOC_BODY tokens."""
         while self._peek().kind == TokenKind.NEWLINE:
             self._advance()
+            while self._peek().kind == TokenKind.HEREDOC_BODY:
+                body_tok = self._advance()
+                if self._pending_heredocs:
+                    redir = self._pending_heredocs.pop(0)
+                    object.__setattr__(redir, "heredoc_body", body_tok.value)
+                    object.__setattr__(redir, "heredoc_quoted", body_tok.quoted)
+
+    def _is_redirect_start(self) -> bool:
+        """Return True if the current token starts a redirection."""
+        tok = self._peek()
+        if tok.kind == TokenKind.IO_NUMBER:
+            return self._peek(1).kind == TokenKind.OPERATOR and self._peek(1).value in REDIR_OPS
+        return tok.kind == TokenKind.OPERATOR and tok.value in REDIR_OPS
+
+    def _parse_redirect(self) -> Redirect:
+        """Parse an optional IO_NUMBER, redirection operator, and target word."""
+        fd: int | None = None
+        start = self._peek()
+        if start.kind == TokenKind.IO_NUMBER:
+            fd = int(self._advance().value)
+        op_tok = self._advance()
+        target_tok = self._peek()
+        if target_tok.kind != TokenKind.WORD:
+            raise ParseError(
+                f"expected redirection target after {op_tok.value!r}",
+                target_tok.line,
+                target_tok.column,
+            )
+        self._advance()
+        redir = Redirect(
+            fd=fd,
+            op=op_tok.value,
+            target=target_tok.value,
+            line=start.line,
+            column=start.column,
+        )
+        if op_tok.value in ("<<", "<<-"):
+            self._pending_heredocs.append(redir)
+        return redir
 
     def _parse_simple_command(self) -> SimpleCommand:
-        """Parse a simple command of word tokens."""
+        """Parse a simple command with optional assignments, words, and redirections."""
         first = self._peek()
+        assignments: list[Assignment] = []
         words: list[str] = []
-        while self._peek().kind == TokenKind.WORD:
-            words.append(self._advance().value)
-        if not words:
+        redirects: list[Redirect] = []
+
+        while True:
+            if self._is_redirect_start():
+                redirects.append(self._parse_redirect())
+                continue
             tok = self._peek()
-            raise ParseError(f"unexpected token {tok.value or tok.kind.name!r}", tok.line, tok.column)
-        return SimpleCommand(words=words, line=first.line, column=first.column)
+            if tok.kind != TokenKind.WORD:
+                break
+            if not words:
+                split = _split_assignment(tok.value)
+                if split is not None:
+                    self._advance()
+                    assignments.append(Assignment(split[0], split[1], tok.line, tok.column))
+                    continue
+            words.append(self._advance().value)
+
+        if not words and not assignments and not redirects:
+            tok = self._peek()
+            raise ParseError(
+                f"unexpected token {tok.value or tok.kind.name!r}", tok.line, tok.column
+            )
+        return SimpleCommand(
+            words=words,
+            assignments=assignments,
+            redirects=redirects,
+            line=first.line,
+            column=first.column,
+        )
 
     def parse(self) -> CommandList:
         """Parse the token stream into a top-level CommandList."""
