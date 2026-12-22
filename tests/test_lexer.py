@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 
 from carapace.lexer import tokenize
-from carapace.tokens import TokenKind
+from carapace.tokens import LexerError, TokenKind
 
 
 class TestLexerBasics(unittest.TestCase):
@@ -64,6 +64,40 @@ class TestLexerBasics(unittest.TestCase):
                 (TokenKind.EOF, ""),
             ],
         )
+
+
+class TestLexerQuoting(unittest.TestCase):
+    """Test quotes, backslash escapes, line continuation, and nested $(...)."""
+
+    def test_single_and_double_quotes_and_escapes(self) -> None:
+        """Verify quotes and backslash escapes stay grouped in single WORD tokens."""
+        tokens = tokenize(r"""echo 'a b' "c\"d" e\ f""")
+        words = [t.value for t in tokens if t.kind == TokenKind.WORD]
+        self.assertEqual(words, ["echo", "'a b'", r'"c\"d"', r"e\ f"])
+        self.assertTrue(all(t.quoted for t in tokens if t.kind == TokenKind.WORD and t.value != "echo"))
+
+    def test_escaped_newline_continuation(self) -> None:
+        """Verify backslash-newline is removed both between and inside words."""
+        tokens = tokenize("ec\\\nho \\\nhi")
+        words = [(t.kind, t.value) for t in tokens]
+        self.assertEqual(
+            words,
+            [(TokenKind.WORD, "echo"), (TokenKind.WORD, "hi"), (TokenKind.EOF, "")],
+        )
+
+    def test_nested_command_substitution_inside_double_quotes(self) -> None:
+        """Verify inner quotes in "$(echo "*")" do not terminate outer double quotes."""
+        tokens = tokenize('echo "$(echo "*")"')
+        words = [t.value for t in tokens if t.kind == TokenKind.WORD]
+        self.assertEqual(words, ["echo", '"$(echo "*")"'])
+
+    def test_unterminated_quotes_and_command_sub_raise_lexer_error(self) -> None:
+        """Verify unterminated constructs raise LexerError with line and column."""
+        for bad in ["echo 'oops", 'echo "oops', "echo $(ls"]:
+            with self.assertRaises(LexerError) as ctx:
+                tokenize(bad)
+            self.assertEqual(ctx.exception.line, 1)
+            self.assertEqual(ctx.exception.column, 6)
 
 
 if __name__ == "__main__":
