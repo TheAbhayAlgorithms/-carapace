@@ -11,7 +11,7 @@ from typing import TextIO
 from carapace.ast import SimpleCommand
 from carapace.display import sanitize_display
 from carapace.safe import resolve_safe_path
-from carapace.variables import ShellState
+from carapace.variables import ReadonlyVariableError, ShellState
 
 _CHILD_SIGNALS = (
     signal.SIGINT,
@@ -154,8 +154,18 @@ class Executor:
         self.stderr = stderr if stderr is not None else sys.stderr
 
     def execute_simple_command(self, cmd: SimpleCommand) -> int:
-        """Execute a SimpleCommand and update state.last_status."""
+        """Execute a SimpleCommand (assignments and/or external program) and update $?."""
         if not cmd.words:
+            for assign in cmd.assignments:
+                try:
+                    self.state.set_var(assign.name, assign.value)
+                except ReadonlyVariableError:
+                    print(
+                        f"carapace: {sanitize_display(assign.name)}: readonly variable",
+                        file=self.stderr,
+                    )
+                    self.state.last_status = 1
+                    return 1
             self.state.last_status = 0
             return 0
 
@@ -165,7 +175,9 @@ class Executor:
             self.state.last_status = err_status
             return err_status
 
-        pid = spawn_external(exe_path, cmd.words, self.state.export_env(), cwd=self.state.cwd)
+        overrides = {a.name: a.value for a in cmd.assignments}
+        env = self.state.export_env(overrides=overrides)
+        pid = spawn_external(exe_path, cmd.words, env, cwd=self.state.cwd)
         status = wait_for_child(pid)
         reap_children()
         self.state.last_status = status
