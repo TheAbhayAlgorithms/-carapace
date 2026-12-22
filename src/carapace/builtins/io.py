@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import re
+import termios
 from collections.abc import Sequence
 
 from carapace.builtins import BuiltinContext, register_builtin
 from carapace.display import sanitize_display
+from carapace.variables import ReadonlyVariableError
 
 _ESCAPE_MAP: dict[str, str] = {
     "n": "\n",
@@ -125,3 +127,89 @@ def builtin_printf(args: Sequence[str], ctx: BuiltinContext) -> int:
 
 register_builtin("echo", builtin_echo)
 register_builtin("printf", builtin_printf)
+
+
+def _read_silent_line(ctx: BuiltinContext) -> str:
+    """Read a line without echoing characters when stdin is an interactive TTY."""
+    if not ctx.stdin.isatty():
+        return ctx.stdin.readline()
+    fd = ctx.stdin.fileno()
+    old_attrs = termios.tcgetattr(fd)
+    new_attrs = list(old_attrs)
+    new_attrs[3] = new_attrs[3] & ~termios.ECHO
+    try:
+        termios.tcsetattr(fd, termios.TCSADRAIN, new_attrs)
+        line = ctx.stdin.readline()
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_attrs)
+    ctx.stderr.write("\n")
+    ctx.stderr.flush()
+    return line
+
+
+def builtin_read(args: Sequence[str], ctx: BuiltinContext) -> int:
+    """Read a line from stdin into variables, supporting -r, -s, and -p."""
+    raw = False
+    silent = False
+    prompt: str | None = None
+    names: list[str] = []
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg == "--":
+            names.extend(args[idx + 1 :])
+            break
+        if arg == "-p":
+            if idx + 1 >= len(args):
+                print("carapace: read: -p requires an argument", file=ctx.stderr)
+                return 2
+            prompt = args[idx + 1]
+            idx += 2
+            continue
+        if arg.startswith("-") and len(arg) > 1 and all(c in "rs" for c in arg[1:]):
+            raw = raw or ("r" in arg[1:])
+            silent = silent or ("s" in arg[1:])
+            idx += 1
+            continue
+        names.extend(args[idx:])
+        break
+
+    if not names:
+        names = ["REPLY"]
+
+    if prompt is not None and ctx.stdin.isatty():
+        ctx.stderr.write(sanitize_display(prompt))
+        ctx.stderr.flush()
+
+    line = _read_silent_line(ctx) if silent else ctx.stdin.readline()
+    if line == "":
+        return 1
+
+    while not raw and line.endswith("\\\n"):
+        nxt = _read_silent_line(ctx) if silent else ctx.stdin.readline()
+        line = line[:-2] + nxt
+        if nxt == "":
+            break
+
+    text = line.rstrip("\n")
+    if len(names) == 1:
+        try:
+            ctx.state.set_var(names[0], text)
+        except ReadonlyVariableError:
+            print(f"carapace: {sanitize_display(names[0])}: readonly variable", file=ctx.stderr)
+            return 1
+        return 0
+
+    ifs = ctx.state.get("IFS", " \t\n") or " \t\n"
+    fields = text.split(None, len(names) - 1) if ifs == " \t\n" else text.split(ifs[0], len(names) - 1)
+    for pos, name in enumerate(names):
+        val = fields[pos] if pos < len(fields) else ""
+        try:
+            ctx.state.set_var(name, val)
+        except ReadonlyVariableError:
+            print(f"carapace: {sanitize_display(name)}: readonly variable", file=ctx.stderr)
+            return 1
+    return 0
+
+
+register_builtin("read", builtin_read)
