@@ -92,6 +92,10 @@ def run_repl(
                 out_stream.flush()
             return exec_engine.state.last_status
 
+        if "v" in exec_engine.state.options:
+            err_stream.write(sanitize_display(line, allow_newline=True, allow_tab=True))
+            err_stream.flush()
+
         buffer += line
         try:
             tree = parse(buffer)

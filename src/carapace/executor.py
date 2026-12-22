@@ -30,6 +30,7 @@ from carapace.builtins import (
     FunctionReturn,
     LoopBreak,
     LoopContinue,
+    ShellExit,
     is_special_builtin,
     lookup_builtin,
 )
@@ -218,6 +219,7 @@ class Executor:
         self.history_store = history_store if history_store is not None else HistoryStore()
         self._in_child = in_child
         self._in_condition = False
+        self._errexit_eligible = False
         self._func_depth = 0
         self.max_function_depth = 100
 
@@ -314,6 +316,8 @@ class Executor:
         except ExpansionError as exc:
             print(f"carapace: {sanitize_display(str(exc))}", file=self.stderr)
             self.state.last_status = 1
+            if "u" in self.state.options and "unbound variable" in str(exc) and not self.job_controller.interactive:
+                raise ShellExit(1) from None
             return 1
 
         if not words:
@@ -342,6 +346,10 @@ class Executor:
                     return 1
             self.state.last_status = 0
             return 0
+
+        if "x" in self.state.options:
+            trace_parts = [f"{name}={val}" for name, val in assignments] + list(words)
+            print(f"+ {sanitize_display(' '.join(trace_parts))}", file=self.stderr)
 
         exe_name = words[0]
         builtin_fn = lookup_builtin(exe_name)
@@ -810,18 +818,29 @@ class Executor:
 
         if pipe.negated:
             status = 1 if status == 0 else 0
+            self._errexit_eligible = False
+        else:
+            self._errexit_eligible = True
         self.state.last_status = status
         return status
 
     def execute_and_or(self, and_or: AndOrList) -> int:
         """Execute an AndOrList with short-circuit && and || semantics."""
         status = self.execute_pipeline(and_or.first)
+        if not and_or.rest:
+            return status
+        last_ran = True
         for op, pipe in and_or.rest:
             if op == "&&" and status != 0:
+                last_ran = False
                 continue
             if op == "||" and status == 0:
+                last_ran = False
                 continue
+            last_ran = True
             status = self.execute_pipeline(pipe)
+        if not last_ran:
+            self._errexit_eligible = False
         self.state.last_status = status
         return status
 
@@ -868,10 +887,20 @@ class Executor:
 
     def execute(self, cmd_list: CommandList) -> int:
         """Execute a top-level CommandList and return the final exit status."""
+        if "n" in self.state.options and not self.job_controller.interactive:
+            return 0
         status = self.state.last_status
         for item in cmd_list.items:
             if item.background:
                 status = self.execute_background(item.and_or)
             else:
+                self._errexit_eligible = True
                 status = self.execute_and_or(item.and_or)
+                if (
+                    "e" in self.state.options
+                    and not self._in_condition
+                    and self._errexit_eligible
+                    and status != 0
+                ):
+                    raise ShellExit(status)
         return status
