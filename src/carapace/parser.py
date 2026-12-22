@@ -7,8 +7,12 @@ from collections.abc import Sequence
 from carapace.ast import (
     AndOrList,
     Assignment,
+    CaseClause,
+    CaseItem,
     CommandList,
     CommandNode,
+    ForClause,
+    FunctionDef,
     Group,
     IfClause,
     ListItem,
@@ -241,9 +245,112 @@ class Parser:
             return WhileClause(cond, body, redirects, start.line, start.column)
         return UntilClause(cond, body, redirects, start.line, start.column)
 
+    def _parse_for(self) -> ForClause:
+        """Parse for name [in words...] ;|NL do body done."""
+        start = self._advance()  # consume "for"
+        name_tok = self._peek()
+        if name_tok.kind != TokenKind.WORD or name_tok.quoted:
+            raise ParseError("expected loop variable name after 'for'", name_tok.line, name_tok.column)
+        self._advance()
+        words: list[str] | None = None
+        self._skip_newlines()
+        if self._is_word("in"):
+            self._advance()
+            words = []
+            while self._peek().kind == TokenKind.WORD:
+                words.append(self._advance().value)
+        if self._peek().kind == TokenKind.OPERATOR and self._peek().value == ";":
+            self._advance()
+        self._skip_newlines()
+        self._expect_word("do")
+        body = self._parse_list(stop_words=frozenset({"done"}))
+        self._expect_word("done")
+        return ForClause(
+            name=name_tok.value,
+            words=words,
+            body=body,
+            redirects=self._parse_trailing_redirects(),
+            line=start.line,
+            column=start.column,
+        )
+
+    def _parse_case(self) -> CaseClause:
+        """Parse case word in [pattern) body ;;]* esac."""
+        start = self._advance()  # consume "case"
+        word_tok = self._peek()
+        if word_tok.kind != TokenKind.WORD:
+            raise ParseError("expected word after 'case'", word_tok.line, word_tok.column)
+        self._advance()
+        self._skip_newlines()
+        self._expect_word("in")
+        self._skip_newlines()
+        items: list[CaseItem] = []
+        while not self._is_word("esac"):
+            if self._peek().kind == TokenKind.EOF:
+                tok = self._peek()
+                raise ParseError("expected 'esac' to close case", tok.line, tok.column)
+            if self._peek().kind == TokenKind.OPERATOR and self._peek().value == "(":
+                self._advance()
+            patterns: list[str] = []
+            pat_tok = self._peek()
+            if pat_tok.kind != TokenKind.WORD:
+                raise ParseError("expected case pattern", pat_tok.line, pat_tok.column)
+            patterns.append(self._advance().value)
+            while self._peek().kind == TokenKind.OPERATOR and self._peek().value == "|":
+                self._advance()
+                nxt = self._peek()
+                if nxt.kind != TokenKind.WORD:
+                    raise ParseError("expected case pattern after '|'", nxt.line, nxt.column)
+                patterns.append(self._advance().value)
+            if not (self._peek().kind == TokenKind.OPERATOR and self._peek().value == ")"):
+                tok = self._peek()
+                raise ParseError("expected ')' after case pattern", tok.line, tok.column)
+            self._advance()
+            body = self._parse_list(stop_ops=frozenset({";;"}), stop_words=frozenset({"esac"}))
+            items.append(CaseItem(patterns=patterns, body=body))
+            if self._peek().kind == TokenKind.OPERATOR and self._peek().value == ";;":
+                self._advance()
+            self._skip_newlines()
+        self._expect_word("esac")
+        return CaseClause(
+            word=word_tok.value,
+            items=items,
+            redirects=self._parse_trailing_redirects(),
+            line=start.line,
+            column=start.column,
+        )
+
+    def _is_function_def(self) -> bool:
+        """Return True if current tokens match `name ( )`."""
+        t0, t1, t2 = self._peek(0), self._peek(1), self._peek(2)
+        return (
+            t0.kind == TokenKind.WORD
+            and not t0.quoted
+            and t1.kind == TokenKind.OPERATOR
+            and t1.value == "("
+            and t2.kind == TokenKind.OPERATOR
+            and t2.value == ")"
+        )
+
+    def _parse_function_def(self) -> FunctionDef:
+        """Parse name() compound_command."""
+        name_tok = self._advance()
+        self._advance()  # "("
+        self._advance()  # ")"
+        self._skip_newlines()
+        body = self._parse_command()
+        return FunctionDef(
+            name=name_tok.value,
+            body=body,
+            line=name_tok.line,
+            column=name_tok.column,
+        )
+
     def _parse_command(self) -> CommandNode:
-        """Parse a simple command or compound command."""
+        """Parse a simple command, compound command, or function definition."""
         tok = self._peek()
+        if self._is_function_def():
+            return self._parse_function_def()
         if tok.kind == TokenKind.OPERATOR and tok.value == "(":
             return self._parse_subshell()
         if tok.kind == TokenKind.WORD and not tok.quoted:
@@ -253,6 +360,10 @@ class Parser:
                 return self._parse_if()
             if tok.value in ("while", "until"):
                 return self._parse_loop(tok.value)
+            if tok.value == "for":
+                return self._parse_for()
+            if tok.value == "case":
+                return self._parse_case()
         return self._parse_simple_command()
 
     def _parse_pipeline(self) -> Pipeline:
