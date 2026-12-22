@@ -51,6 +51,22 @@ class TestExpansionPipeline(unittest.TestCase):
         """Verify remove_quotes strips quotes and backslash escapes."""
         self.assertEqual(remove_quotes(r'''"a\"b" 'c\d' e\ f'''), 'a"b c\\d e f')
 
+    def test_end_to_end_expansion_in_sandboxed_carapace(self) -> None:
+        """Verify variables, $((...)), $(...), and globs work end-to-end in Sandbox."""
+        with Sandbox() as sb:
+            (sb.work / "one.log").write_text("1", encoding="utf-8")
+            (sb.work / "two.log").write_text("2", encoding="utf-8")
+            res = sb.run_carapace(
+                stdin_data=(
+                    "A=3; B=4\n"
+                    "echo $((A + B * 2))\n"
+                    'echo "$(echo "*")"\n'
+                    "echo *.log\n"
+                )
+            )
+            self.assertEqual(res.returncode, 0)
+            self.assertEqual(res.stdout, "11\n*\none.log two.log\n")
+
 
 if __name__ == "__main__":
     unittest.main()
