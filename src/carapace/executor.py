@@ -17,6 +17,15 @@ from carapace.ast import (
     SimpleCommand,
     Subshell,
 )
+from carapace.builtins import BuiltinContext, lookup_builtin
+from carapace.builtins import (
+    control as _builtins_control,  # noqa: F401
+    env_misc as _builtins_env_misc,  # noqa: F401
+    introspect as _builtins_introspect,  # noqa: F401
+    io as _builtins_io,  # noqa: F401
+    nav as _builtins_nav,  # noqa: F401
+    vars as _builtins_vars,  # noqa: F401
+)
 from carapace.display import sanitize_display
 from carapace.safe import resolve_safe_path
 from carapace.variables import ReadonlyVariableError, ShellState
@@ -155,14 +164,18 @@ class Executor:
         self,
         state: ShellState | None = None,
         *,
+        stdin: TextIO | None = None,
+        stdout: TextIO | None = None,
         stderr: TextIO | None = None,
     ) -> None:
-        """Initialize the executor with a ShellState and error stream."""
+        """Initialize the executor with a ShellState and I/O streams."""
         self.state = state if state is not None else ShellState()
+        self.stdin = stdin if stdin is not None else sys.stdin
+        self.stdout = stdout if stdout is not None else sys.stdout
         self.stderr = stderr if stderr is not None else sys.stderr
 
     def execute_simple_command(self, cmd: SimpleCommand) -> int:
-        """Execute a SimpleCommand (assignments and/or external program) and update $?."""
+        """Execute a SimpleCommand (assignments, builtin, or external) and update $?."""
         if not cmd.words:
             for assign in cmd.assignments:
                 try:
@@ -178,6 +191,19 @@ class Executor:
             return 0
 
         exe_name = cmd.words[0]
+        builtin_fn = lookup_builtin(exe_name)
+        if builtin_fn is not None:
+            ctx = BuiltinContext(
+                state=self.state,
+                stdin=self.stdin,
+                stdout=self.stdout,
+                stderr=self.stderr,
+                executor=self,
+            )
+            status = builtin_fn(cmd.words[1:], ctx)
+            self.state.last_status = status
+            return status
+
         exe_path, err_status = resolve_executable(exe_name, self.state, stderr=self.stderr)
         if exe_path is None:
             self.state.last_status = err_status

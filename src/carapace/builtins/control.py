@@ -71,7 +71,8 @@ def builtin_source(args: Sequence[str], ctx: BuiltinContext) -> int:
                 path = candidate
                 break
     try:
-        content = open(path, encoding="utf-8").read()
+        with open(path, encoding="utf-8") as fh:
+            content = fh.read()
     except OSError as exc:
         print(
             f"carapace: source: {sanitize_display(target)}: "

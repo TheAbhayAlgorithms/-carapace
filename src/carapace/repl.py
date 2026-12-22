@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from typing import TextIO
 
+from carapace.builtins import ShellExit
 from carapace.display import sanitize_display
 from carapace.executor import Executor
 from carapace.parser import ParseError, parse
@@ -66,4 +67,7 @@ def run_repl(
             continue
 
         if tree.items:
-            exec_engine.execute(tree)
+            try:
+                exec_engine.execute(tree)
+            except ShellExit as exc:
+                return exc.code
