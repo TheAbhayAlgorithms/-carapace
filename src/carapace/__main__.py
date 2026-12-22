@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from carapace import __version__
 from carapace.display import sanitize_display
 from carapace.explain import explain_command
+from carapace.parser import ParseError
 from carapace.repl import run_repl
 from carapace.safe import RootRefusalError, check_root_refusal
 from carapace.tokens import LexerError
@@ -63,7 +64,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             print(explain_command(str(ns.explain)))
             return 0
-        except LexerError as exc:
+        except (LexerError, ParseError) as exc:
             print(f"carapace: syntax error: {sanitize_display(str(exc))}", file=sys.stderr)
             return 2
     return run_repl()
