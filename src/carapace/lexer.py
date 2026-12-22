@@ -85,12 +85,48 @@ class Lexer:
                 return
         raise LexerError("unterminated single quote", q_line, q_col)
 
+    def _read_command_sub(self, chars: list[str]) -> None:
+        """Consume $(...) tracking nested quotes and parentheses."""
+        s_line, s_col = self.line, self.col
+        chars.append(self._advance(2))  # consume "$("
+        depth = 1
+        while self.pos < self.length and depth > 0:
+            ch = self._peek()
+            if ch == "'":
+                self._read_single_quoted(chars)
+                continue
+            if ch == '"':
+                self._read_double_quoted(chars)
+                continue
+            if ch == "$" and self._peek(1) == "(":
+                self._read_command_sub(chars)
+                continue
+            if ch == "\\":
+                nxt = self._peek(1)
+                if nxt == "\n":
+                    self._advance(2)
+                    continue
+                chars.append(self._advance())
+                if nxt != "":
+                    chars.append(self._advance())
+                continue
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            chars.append(self._advance())
+        if depth != 0:
+            raise LexerError("unterminated command substitution", s_line, s_col)
+
     def _read_double_quoted(self, chars: list[str]) -> None:
         """Consume a double-quoted span into chars, raising LexerError if unterminated."""
         q_line, q_col = self.line, self.col
         chars.append(self._advance())
         while self.pos < self.length:
             ch = self._peek()
+            if ch == "$" and self._peek(1) == "(":
+                self._read_command_sub(chars)
+                continue
             if ch == "\\":
                 nxt = self._peek(1)
                 if nxt == "\n":
@@ -119,6 +155,9 @@ class Lexer:
             if ch == '"':
                 quoted = True
                 self._read_double_quoted(chars)
+                continue
+            if ch == "$" and self._peek(1) == "(":
+                self._read_command_sub(chars)
                 continue
             if ch == "\\":
                 nxt = self._peek(1)
