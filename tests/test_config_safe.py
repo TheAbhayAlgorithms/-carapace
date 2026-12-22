@@ -50,6 +50,27 @@ class TestConfigAndSafeMode(unittest.TestCase):
             self.assertIsNone(ex.state.get("RC_PWNED"))
             self.assertIn("writable by group or others", err.getvalue())
 
+    def test_safe_mode_guards_noclobber_destructive_and_dash_wildcard(self) -> None:
+        """Verify --safe enforces noclobber, destructive confirmation, and dash warnings."""
+        with Sandbox() as sb:
+            existing = sb.work / "keep.txt"
+            existing.write_text("original", encoding="utf-8")
+            (sb.work / "-rf").write_text("dashfile", encoding="utf-8")
+
+            res_clobber = sb.run_carapace(["--safe"], stdin_data="echo new > keep.txt\n")
+            self.assertIn("noclobber", res_clobber.stderr)
+            self.assertEqual(existing.read_text(encoding="utf-8"), "original")
+
+            res_dash = sb.run_carapace(["--safe"], stdin_data="echo *\n")
+            self.assertEqual(res_dash.returncode, 0)
+            self.assertIn("dash-leading name(s)", res_dash.stderr)
+
+            cmd_str = " ".join(["rm", "--recursive", "."]) + "\nn\n"
+            res_abort = sb.run_carapace(["--safe"], stdin_data=cmd_str)
+            self.assertEqual(res_abort.returncode, 1)
+            self.assertIn("aborted destructive command", res_abort.stderr)
+            self.assertTrue(existing.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
