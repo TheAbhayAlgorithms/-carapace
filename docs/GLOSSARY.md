@@ -46,3 +46,11 @@ New terms introduced in each phase are appended here in plain language.
 - **Close-on-Exec (`O_CLOEXEC`)**: A file descriptor flag (`set_inheritable(fd, False)`) ensuring internal shell descriptors automatically close when `execve()` runs.
 - **Zombie Process & Reaping**: A finished child process waiting for its parent to read its exit status via `waitpid()`. Reaping with `WNOHANG` prevents zombie buildup.
 - **Exit Status (`$?`)**: A 0–255 number returned by a command (`0` = success, `126` = permission denied / directory, `127` = command not found, `128 + N` = killed by signal `N`).
+
+## Phase 6: Builtins
+
+- **Builtin Command**: A command implemented directly inside the shell process (`cd`, `export`, `exit`, etc.) because it must modify the shell's own directory, variables, or process state.
+- **Special Builtin**: A POSIX-designated builtin (`exit`, `export`, `unset`, `readonly`, `set`, `shift`, `.`, `eval`, `exec`, `trap`) that takes precedence over functions and has stricter error semantics.
+- **Regular Builtin**: A builtin (`cd`, `pwd`, `echo`, `printf`, `read`, `test`, `[`, `type`, `command`, `hash`, `alias`, `unalias`, `history`, `source`, `wait`, `kill`, `umask`, `getopts`, `true`, `false`, `help`, `explain`) that can be shadowed by shell functions.
+- **CDPATH**: A colon-separated search path used by `cd` when given a relative directory name not starting with `.`.
+- **getopts**: A POSIX builtin for parsing short command-line flags (`-a`, `-b val`) in shell scripts using `OPTIND` and `OPTARG`.
