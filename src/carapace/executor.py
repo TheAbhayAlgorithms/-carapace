@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import shlex
 import signal
 import sys
 from collections.abc import Mapping, Sequence
@@ -352,6 +353,18 @@ class Executor:
         if "x" in self.state.options:
             trace_parts = [f"{name}={val}" for name, val in assignments] + list(words)
             print(f"+ {sanitize_display(' '.join(trace_parts))}", file=self.stderr)
+
+        seen_aliases: set[str] = set()
+        while words and words[0] in self.state.aliases and words[0] not in seen_aliases:
+            alias_name = words[0]
+            seen_aliases.add(alias_name)
+            try:
+                alias_parts = shlex.split(self.state.aliases[alias_name])
+            except ValueError:
+                break
+            if not alias_parts:
+                break
+            words = alias_parts + words[1:]
 
         exe_name = words[0]
         builtin_fn = lookup_builtin(exe_name)
