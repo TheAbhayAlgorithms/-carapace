@@ -38,3 +38,11 @@ New terms introduced in each phase are appended here in plain language.
 - **Subshell `( ... )`**: A command list that executes in a forked child shell environment without affecting the parent shell's variables or working directory.
 - **Brace Group `{ ...; }`**: A command list grouped together that executes in the current shell environment.
 - **Fuzz Testing**: Feeding hundreds of random or malformed inputs into a parser to prove it never crashes with an unhandled exception.
+
+## Phase 5: Executor
+
+- **Command Hash**: An in-memory lookup table caching where each command name was found in `PATH`, cleared automatically whenever `PATH` changes.
+- **fork / execve**: The Unix process model: `fork()` creates a child process, and `execve()` replaces it with the target program using an explicit argument list and environment.
+- **Close-on-Exec (`O_CLOEXEC`)**: A file descriptor flag (`set_inheritable(fd, False)`) ensuring internal shell descriptors automatically close when `execve()` runs.
+- **Zombie Process & Reaping**: A finished child process waiting for its parent to read its exit status via `waitpid()`. Reaping with `WNOHANG` prevents zombie buildup.
+- **Exit Status (`$?`)**: A 0–255 number returned by a command (`0` = success, `126` = permission denied / directory, `127` = command not found, `128 + N` = killed by signal `N`).
