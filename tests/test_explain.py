@@ -35,6 +35,18 @@ class TestExplainTokens(unittest.TestCase):
             self.assertEqual(res.returncode, 2)
             self.assertIn("syntax error", res.stderr)
 
+    def test_explain_prints_ast_and_catches_parse_error(self) -> None:
+        """Verify --explain includes AST: section and reports ParseError with exit 2."""
+        output = explain_command("if true; then echo ok | cat; fi")
+        self.assertIn("AST:", output)
+        self.assertIn("IfClause", output)
+        self.assertIn("Pipeline (2 cmd(s))", output)
+
+        with Sandbox() as sb:
+            res = sb.run_carapace(["--explain", "if true; then echo"])
+            self.assertEqual(res.returncode, 2)
+            self.assertIn("syntax error", res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -28,3 +28,13 @@ New terms introduced in each phase are appended here in plain language.
 - **Line Continuation**: A backslash immediately before a newline (`\\\n`), which joins two physical lines into one logical line.
 - **Here-Document**: An inline multi-line input block (`<<EOF` or `<<-EOF`) whose body follows the next newline until a matching delimiter line.
 - **Explain Mode (`--explain`)**: A dry-run inspection flag that prints how Carapace tokenizes (and later parses/expands) a command without executing it.
+
+## Phase 4: Parser and AST
+
+- **AST (Abstract Syntax Tree)**: A tree of structured objects (`CommandList`, `Pipeline`, `SimpleCommand`, `IfClause`, etc.) representing the grammatical structure of a command.
+- **Recursive-Descent Parser**: A top-down parser where each grammar rule (`list`, `and_or`, `pipeline`, `command`) is a small function calling the next level down.
+- **Pipeline**: Commands connected by `|` so the standard output of one flows into the standard input of the next, optionally negated by `!`.
+- **And-Or List**: Pipelines connected by `&&` (run next only if previous succeeded) or `||` (run next only if previous failed).
+- **Subshell `( ... )`**: A command list that executes in a forked child shell environment without affecting the parent shell's variables or working directory.
+- **Brace Group `{ ...; }`**: A command list grouped together that executes in the current shell environment.
+- **Fuzz Testing**: Feeding hundreds of random or malformed inputs into a parser to prove it never crashes with an unhandled exception.

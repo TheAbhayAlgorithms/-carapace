@@ -4,8 +4,23 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from carapace.ast import (
+    CaseClause,
+    CommandList,
+    CommandNode,
+    ForClause,
+    FunctionDef,
+    Group,
+    IfClause,
+    Pipeline,
+    SimpleCommand,
+    Subshell,
+    UntilClause,
+    WhileClause,
+)
 from carapace.display import sanitize_display
 from carapace.lexer import tokenize
+from carapace.parser import Parser
 from carapace.tokens import Token
 
 
@@ -22,7 +37,84 @@ def format_tokens(tokens: Sequence[Token]) -> str:
     return "\n".join(lines)
 
 
+def _format_node(node: CommandNode, indent: int, out: list[str]) -> None:
+    """Append a readable indented representation of an AST CommandNode."""
+    pad = "  " * indent
+    if isinstance(node, SimpleCommand):
+        words = " ".join(sanitize_display(w) for w in node.words)
+        assigns = " ".join(
+            f"{sanitize_display(a.name)}={sanitize_display(a.value)}"
+            for a in node.assignments
+        )
+        redirs = " ".join(
+            f"{'' if r.fd is None else r.fd}{r.op}{sanitize_display(r.target)}"
+            for r in node.redirects
+        )
+        parts = [p for p in (assigns, words, redirs) if p]
+        out.append(f"{pad}SimpleCommand: {' '.join(parts)}")
+    elif isinstance(node, Subshell):
+        out.append(f"{pad}Subshell:")
+        _format_list(node.body, indent + 1, out)
+    elif isinstance(node, Group):
+        out.append(f"{pad}Group:")
+        _format_list(node.body, indent + 1, out)
+    elif isinstance(node, IfClause):
+        out.append(f"{pad}IfClause ({len(node.branches)} branch(es)):")
+        for cond, body in node.branches:
+            out.append(f"{pad}  Cond:")
+            _format_list(cond, indent + 2, out)
+            out.append(f"{pad}  Then:")
+            _format_list(body, indent + 2, out)
+        if node.else_body is not None:
+            out.append(f"{pad}  Else:")
+            _format_list(node.else_body, indent + 2, out)
+    elif isinstance(node, (WhileClause, UntilClause)):
+        out.append(f"{pad}{type(node).__name__}:")
+        _format_list(node.condition, indent + 1, out)
+        _format_list(node.body, indent + 1, out)
+    elif isinstance(node, ForClause):
+        out.append(f"{pad}ForClause: {sanitize_display(node.name)}")
+        _format_list(node.body, indent + 1, out)
+    elif isinstance(node, CaseClause):
+        out.append(f"{pad}CaseClause: {sanitize_display(node.word)}")
+    elif isinstance(node, FunctionDef):
+        out.append(f"{pad}FunctionDef: {sanitize_display(node.name)}()")
+        _format_node(node.body, indent + 1, out)
+
+
+def _format_pipeline(pipe: Pipeline, indent: int, out: list[str]) -> None:
+    """Append a Pipeline node."""
+    pad = "  " * indent
+    neg = "!" if pipe.negated else ""
+    out.append(f"{pad}Pipeline{neg} ({len(pipe.commands)} cmd(s)):")
+    for cmd in pipe.commands:
+        _format_node(cmd, indent + 1, out)
+
+
+def _format_list(cmd_list: CommandList, indent: int, out: list[str]) -> None:
+    """Append a CommandList node."""
+    pad = "  " * indent
+    for idx, item in enumerate(cmd_list.items):
+        bg = " &" if item.background else ""
+        out.append(f"{pad}Item[{idx}]{bg}:")
+        _format_pipeline(item.and_or.first, indent + 1, out)
+        for op, pipe in item.and_or.rest:
+            out.append(f"{pad}  {op}")
+            _format_pipeline(pipe, indent + 1, out)
+
+
+def format_ast(cmd_list: CommandList) -> str:
+    """Format a parsed CommandList AST for human inspection."""
+    lines: list[str] = ["AST:"]
+    if not cmd_list.items:
+        lines.append("  <empty>")
+        return "\n".join(lines)
+    _format_list(cmd_list, 1, lines)
+    return "\n".join(lines)
+
+
 def explain_command(text: str) -> str:
-    """Tokenize shell input and return the explain report without executing anything."""
+    """Tokenize and parse shell input, returning the explain report without execution."""
     tokens = tokenize(text)
-    return format_tokens(tokens)
+    tree = Parser(tokens).parse()
+    return f"{format_tokens(tokens)}\n\n{format_ast(tree)}"
