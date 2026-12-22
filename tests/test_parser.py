@@ -38,5 +38,25 @@ class TestParserSimpleCommands(unittest.TestCase):
         self.assertTrue(cmd.redirects[2].heredoc_quoted)
 
 
+class TestParserPipelinesAndLists(unittest.TestCase):
+    """Test pipelines, ! negation, &&/|| lists, and ;/& separators."""
+
+    def test_negated_pipeline(self) -> None:
+        """Verify ! prefix negates a multi-stage pipeline."""
+        tree = parse("! echo a | grep b | wc -l")
+        pipe = tree.items[0].and_or.first
+        self.assertTrue(pipe.negated)
+        self.assertEqual(len(pipe.commands), 3)
+
+    def test_and_or_and_background_lists(self) -> None:
+        """Verify &&, ||, ;, and & build the expected CommandList structure."""
+        tree = parse("cmd1 && cmd2 || cmd3; sleep 1 & echo done")
+        self.assertEqual(len(tree.items), 3)
+        self.assertFalse(tree.items[0].background)
+        self.assertEqual([op for op, _ in tree.items[0].and_or.rest], ["&&", "||"])
+        self.assertTrue(tree.items[1].background)
+        self.assertFalse(tree.items[2].background)
+
+
 if __name__ == "__main__":
     unittest.main()
