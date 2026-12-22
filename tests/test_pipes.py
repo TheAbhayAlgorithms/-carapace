@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import unittest
 
+from carapace.redirect import SavedFds
 from tests.sandbox import Sandbox
 
 
@@ -26,6 +28,21 @@ class TestPipelines(unittest.TestCase):
             res = sb.run_carapace(stdin_data="yes | head -n 3\n")
             self.assertEqual(res.returncode, 0)
             self.assertEqual(res.stdout, "y\ny\ny\n")
+
+    def test_saved_fds_are_cloexec_and_heredoc_creates_no_temp_files(self) -> None:
+        """Verify SavedFds marks backup fds non-inheritable and heredoc leaves zero temp files."""
+        with SavedFds() as saved:
+            saved.save(1)
+            backup = saved._saved[1]
+            self.assertIsNotNone(backup)
+            assert backup is not None
+            self.assertFalse(os.get_inheritable(backup))
+
+        with Sandbox() as sb:
+            res = sb.run_carapace(stdin_data="cat <<EOF\nsecret\nEOF\n")
+            self.assertEqual(res.returncode, 0)
+            self.assertEqual(res.stdout, "secret\n")
+            self.assertEqual(list(sb.work.iterdir()), [])
 
 
 if __name__ == "__main__":
