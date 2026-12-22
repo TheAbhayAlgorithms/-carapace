@@ -7,8 +7,9 @@ import os
 import unittest
 
 from carapace.ast import SimpleCommand
-from carapace.executor import Executor, resolve_executable
+from carapace.executor import Executor, resolve_executable, set_cloexec
 from carapace.parser import parse
+from carapace.privacy import network_guard
 from carapace.variables import ShellState
 from tests.sandbox import Sandbox
 
@@ -109,6 +110,40 @@ class TestExecutorListsAndSubshells(unittest.TestCase):
             self.assertEqual(status, 0)
             self.assertTrue(sub_file.exists())
             self.assertIsNone(state.get("IN_SUB"))
+
+
+class TestExecutorSecurity(unittest.TestCase):
+    """Verify zero-network, cloexec hygiene, and no env leakage in errors."""
+
+    def test_cloexec_marks_fd_non_inheritable(self) -> None:
+        """Verify set_cloexec disables inheritance on internal file descriptors."""
+        r_fd, w_fd = os.pipe()
+        try:
+            set_cloexec(r_fd)
+            set_cloexec(w_fd)
+            self.assertFalse(os.get_inheritable(r_fd))
+            self.assertFalse(os.get_inheritable(w_fd))
+        finally:
+            os.close(r_fd)
+            os.close(w_fd)
+
+    def test_errors_sanitize_ansi_and_never_leak_env_values(self) -> None:
+        """Verify command errors escape ANSI sequences and omit env values."""
+        with Sandbox() as sb:
+            err = io.StringIO()
+            env = dict(sb.env)
+            env["API_SECRET"] = "top_secret_val_999"
+            state = ShellState(env=env)
+            state.mark_readonly("API_SECRET")
+            exe = Executor(state, stderr=err)
+
+            with network_guard():
+                exe.execute(parse("API_SECRET=new; missing_\x1b[31mcmd"))
+
+            err_text = err.getvalue()
+            self.assertNotIn("top_secret_val_999", err_text)
+            self.assertNotIn("\x1b", err_text)
+            self.assertIn(r"\x1b", err_text)
 
 
 if __name__ == "__main__":
