@@ -37,10 +37,15 @@ def builtin_export(args: Sequence[str], ctx: BuiltinContext) -> int:
 
 def builtin_unset(args: Sequence[str], ctx: BuiltinContext) -> int:
     """Unset shell variables (or functions with -f)."""
+    func_mode = False
     idx = 0
     if idx < len(args) and args[idx] in ("-v", "-f"):
+        func_mode = args[idx] == "-f"
         idx += 1
     for name in args[idx:]:
+        if func_mode:
+            ctx.state.functions.pop(name, None)
+            continue
         try:
             ctx.state.unset_var(name)
         except ReadonlyVariableError:

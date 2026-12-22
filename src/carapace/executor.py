@@ -27,8 +27,10 @@ from carapace.ast import (
 )
 from carapace.builtins import (
     BuiltinContext,
+    FunctionReturn,
     LoopBreak,
     LoopContinue,
+    is_special_builtin,
     lookup_builtin,
 )
 from carapace.builtins import (
@@ -216,6 +218,8 @@ class Executor:
         self.history_store = history_store if history_store is not None else HistoryStore()
         self._in_child = in_child
         self._in_condition = False
+        self._func_depth = 0
+        self.max_function_depth = 200
 
     def wait_foreground_job(self, job: Job) -> int:
         """Give terminal to job, wait with WUNTRACED, and reclaim terminal."""
@@ -341,28 +345,15 @@ class Executor:
 
         exe_name = words[0]
         builtin_fn = lookup_builtin(exe_name)
+        if builtin_fn is not None and is_special_builtin(exe_name):
+            return self._invoke_builtin(builtin_fn, words[1:], redirects)
+
+        func_body = self.state.functions.get(exe_name)
+        if isinstance(func_body, (Group, Subshell, IfClause, WhileClause, UntilClause, ForClause, CaseClause, SimpleCommand)):
+            return self.call_function(exe_name, func_body, words[1:], redirects)
+
         if builtin_fn is not None:
-            try:
-                with SavedFds() as saved:
-                    apply_redirects(
-                        redirects,
-                        saved,
-                        noclobber=self._noclobber_enabled(),
-                        cwd=self.state.cwd,
-                    )
-                    ctx = BuiltinContext(
-                        state=self.state,
-                        stdin=self.stdin,
-                        stdout=self.stdout,
-                        stderr=self.stderr,
-                        executor=self,
-                    )
-                    status = builtin_fn(words[1:], ctx)
-            except RedirectError as exc:
-                print(f"carapace: {exc}", file=self.stderr)
-                status = 1
-            self.state.last_status = status
-            return status
+            return self._invoke_builtin(builtin_fn, words[1:], redirects)
 
         exe_path, err_status = resolve_executable(exe_name, self.state, stderr=self.stderr)
         if exe_path is None:
@@ -621,6 +612,79 @@ class Executor:
 
         return self._run_loop_with_redirects(node.redirects, _run)
 
+    def _invoke_builtin(
+        self,
+        builtin_fn: object,
+        args: Sequence[str],
+        redirects: list[Redirect],
+    ) -> int:
+        """Invoke a builtin with redirections applied."""
+        try:
+            with SavedFds() as saved:
+                apply_redirects(
+                    redirects,
+                    saved,
+                    noclobber=self._noclobber_enabled(),
+                    cwd=self.state.cwd,
+                )
+                ctx = BuiltinContext(
+                    state=self.state,
+                    stdin=self.stdin,
+                    stdout=self.stdout,
+                    stderr=self.stderr,
+                    executor=self,
+                )
+                status = builtin_fn(args, ctx)  # type: ignore[operator]
+        except RedirectError as exc:
+            print(f"carapace: {exc}", file=self.stderr)
+            status = 1
+        self.state.last_status = status
+        return status
+
+    def call_function(
+        self,
+        name: str,
+        body: CommandNode,
+        args: Sequence[str],
+        redirects: list[Redirect],
+    ) -> int:
+        """Invoke a shell function with local scoping, positional params, and recursion limit."""
+        if self._func_depth >= self.max_function_depth:
+            print(
+                f"carapace: {sanitize_display(name)}: maximum function recursion depth exceeded",
+                file=self.stderr,
+            )
+            self.state.last_status = 1
+            return 1
+
+        old_pos = list(self.state.positional)
+        self.state.positional = list(args)
+        self.state.push_local_scope()
+        self._func_depth += 1
+        try:
+            if not redirects:
+                status = self.execute_node(body)
+            else:
+                with SavedFds() as saved:
+                    apply_redirects(
+                        redirects,
+                        saved,
+                        noclobber=self._noclobber_enabled(),
+                        cwd=self.state.cwd,
+                    )
+                    status = self.execute_node(body)
+        except FunctionReturn as ret:
+            status = ret.code
+        except RedirectError as exc:
+            print(f"carapace: {exc}", file=self.stderr)
+            status = 1
+        finally:
+            self._func_depth -= 1
+            self.state.pop_local_scope()
+            self.state.positional = old_pos
+        self.state.last_status = status
+        return status
+
     def execute_node(self, node: CommandNode) -> int:
         """Execute a single AST CommandNode."""
         if isinstance(node, SimpleCommand):
@@ -637,6 +701,10 @@ class Executor:
             return self.execute_for(node)
         if isinstance(node, CaseClause):
             return self.execute_case(node)
+        if isinstance(node, FunctionDef):
+            self.state.functions[node.name] = node.body
+            self.state.last_status = 0
+            return 0
         raise NotImplementedError(f"Execution for {type(node).__name__} not yet implemented")
 
     def _run_pipeline_stage_child(self, node: CommandNode) -> int:

@@ -43,6 +43,8 @@ class ShellState:
         self.traps: dict[str, str] = {}
         self.history_entries: list[str] = []
         self.cwd: str = os.getcwd()
+        self.functions: dict[str, object] = {}
+        self.local_scopes: list[dict[str, tuple[bool, str | None, bool]]] = []
 
     def get(self, name: str, default: str | None = None) -> str | None:
         """Return a shell or special parameter value, or default if unset."""
@@ -93,6 +95,41 @@ class ShellState:
         self.vars.pop(name, None)
         self.exported.discard(name)
 
+    def push_local_scope(self) -> None:
+        """Push a new local-variable frame for a function call."""
+        self.local_scopes.append({})
+
+    def pop_local_scope(self) -> None:
+        """Restore variables shadowed in the current local-variable frame."""
+        if not self.local_scopes:
+            return
+        frame = self.local_scopes.pop()
+        for name, (existed, old_val, was_exported) in frame.items():
+            if existed and old_val is not None:
+                self.vars[name] = old_val
+                if was_exported:
+                    self.exported.add(name)
+                else:
+                    self.exported.discard(name)
+            else:
+                self.vars.pop(name, None)
+                self.exported.discard(name)
+            if name == "PATH":
+                self.command_hash.clear()
+
+    def declare_local(self, name: str, value: str | None = None) -> None:
+        """Declare a variable local to the active function scope."""
+        if not self.local_scopes:
+            raise RuntimeError("local: can only be used in a function")
+        frame = self.local_scopes[-1]
+        if name not in frame:
+            existed = name in self.vars
+            old_val = self.vars.get(name)
+            was_exported = name in self.exported
+            frame[name] = (existed, old_val, was_exported)
+        if value is not None:
+            self.set_var(name, value)
+
     def mark_readonly(self, name: str, value: str | None = None) -> None:
         """Mark a variable as readonly, optionally assigning a value first."""
         if value is not None:
@@ -126,4 +163,6 @@ class ShellState:
         child.traps = dict(self.traps)
         child.history_entries = list(self.history_entries)
         child.cwd = self.cwd
+        child.functions = dict(self.functions)
+        child.local_scopes = []
         return child

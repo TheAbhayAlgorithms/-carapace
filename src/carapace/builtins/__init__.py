@@ -39,6 +39,15 @@ class LoopContinue(BaseException):
         super().__init__(f"continue {levels}")
 
 
+class FunctionReturn(BaseException):
+    """Raised by the return builtin to exit a function or sourced script."""
+
+    def __init__(self, code: int = 0) -> None:
+        """Initialize FunctionReturn with an integer exit status."""
+        self.code = code
+        super().__init__(f"return {code}")
+
+
 class ExecutorLike(Protocol):
     """Minimal protocol for running AST nodes from builtins like eval/source."""
 
