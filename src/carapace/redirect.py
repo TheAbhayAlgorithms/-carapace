@@ -80,6 +80,42 @@ def _open_file_for_op(op: str, path: str, *, noclobber: bool) -> int:
     raise RedirectError(f"unsupported redirection operator: {op}")
 
 
+_PIPE_INLINE_LIMIT = 65536
+
+
+def _open_heredoc_pipe(body: str) -> int:
+    """Create a pipe containing body without using temporary files, returning read fd."""
+    payload = body.encode("utf-8")
+    r_fd, w_fd = os.pipe()
+    os.set_inheritable(r_fd, False)
+    os.set_inheritable(w_fd, False)
+    if len(payload) <= _PIPE_INLINE_LIMIT:
+        try:
+            view = memoryview(payload)
+            written = 0
+            while written < len(payload):
+                written += os.write(w_fd, view[written:])
+        finally:
+            os.close(w_fd)
+        return r_fd
+
+    pid = os.fork()
+    if pid == 0:
+        os.close(r_fd)
+        try:
+            view = memoryview(payload)
+            written = 0
+            while written < len(payload):
+                written += os.write(w_fd, view[written:])
+        except OSError:
+            pass
+        finally:
+            os.close(w_fd)
+            os._exit(0)
+    os.close(w_fd)
+    return r_fd
+
+
 def apply_redirects(
     redirects: Sequence[Redirect],
     saved: SavedFds,
@@ -146,3 +182,13 @@ def apply_redirects(
             finally:
                 if opened not in (1, 2):
                     os.close(opened)
+        elif redir.op in ("<<", "<<-"):
+            body = redir.heredoc_body or ""
+            r_fd = _open_heredoc_pipe(body)
+            try:
+                saved.save(target_fd)
+                if r_fd != target_fd:
+                    os.dup2(r_fd, target_fd)
+            finally:
+                if r_fd != target_fd:
+                    os.close(r_fd)
