@@ -7,8 +7,11 @@ import sys
 from collections.abc import Sequence
 
 from carapace import __version__
+from carapace.display import sanitize_display
+from carapace.explain import explain_command
 from carapace.repl import run_repl
 from carapace.safe import RootRefusalError, check_root_refusal
+from carapace.tokens import LexerError
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -32,6 +35,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Allow starting Carapace when running as root (UID 0).",
     )
+    parser.add_argument(
+        "--explain",
+        metavar="COMMAND",
+        help="Print tokens/parse/expansions for COMMAND without executing it.",
+    )
     return parser
 
 
@@ -51,6 +59,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     except RootRefusalError as exc:
         print(str(exc), file=sys.stderr)
         return 1
+    if ns.explain is not None:
+        try:
+            print(explain_command(str(ns.explain)))
+            return 0
+        except LexerError as exc:
+            print(f"carapace: syntax error: {sanitize_display(str(exc))}", file=sys.stderr)
+            return 2
     return run_repl()
 
 

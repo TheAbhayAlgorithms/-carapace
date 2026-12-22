@@ -19,3 +19,12 @@ New terms introduced in each phase are appended here in plain language.
 - **Shellshock**: A historical shell vulnerability caused by importing executable function definitions from environment variables (`BASH_FUNC_*`).
 - **PATH Hijacking**: Placing `.` (empty entry) or a relative directory in `PATH` so an attacker's local binary runs instead of a system command.
 - **Umask**: A bitmask (such as `0077`) that strips default permissions when creating new files so group and other users cannot read or write them.
+
+## Phase 3: Lexer
+
+- **Lexer (Tokenizer)**: The first stage of the shell pipeline that scans raw text character by character and groups it into typed tokens.
+- **Token**: A labeled piece of input (such as `WORD`, `OPERATOR`, `IO_NUMBER`, `NEWLINE`, `HEREDOC_BODY`, or `EOF`) with line and column coordinates.
+- **Longest-Match Rule**: Matching multi-character operators like `>>` or `<<-` before shorter prefixes like `>` or `<<`.
+- **Line Continuation**: A backslash immediately before a newline (`\\\n`), which joins two physical lines into one logical line.
+- **Here-Document**: An inline multi-line input block (`<<EOF` or `<<-EOF`) whose body follows the next newline until a matching delimiter line.
+- **Explain Mode (`--explain`)**: A dry-run inspection flag that prints how Carapace tokenizes (and later parses/expands) a command without executing it.
