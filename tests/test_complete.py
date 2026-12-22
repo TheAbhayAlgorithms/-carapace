@@ -46,6 +46,27 @@ class TestCompleter(unittest.TestCase):
             self.assertEqual(comp.complete("$MY_", 0), "$MY_VAR")
             self.assertIsNone(comp.complete("$MY_", 1))
 
+    def test_completion_sanitizes_ansi_filenames_and_ignores_relative_path(self) -> None:
+        """Verify ANSI escape filenames are sanitized and relative PATH entries are dropped."""
+        with Sandbox() as sb:
+            (sb.work / "evil\x1b[31mfile").write_text("x", encoding="utf-8")
+            rel_bin = sb.work / "relbin"
+            rel_bin.mkdir()
+            rogue = rel_bin / "roguetool"
+            rogue.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            os.chmod(rogue, 0o755)
+
+            state = ShellState(env={"HOME": str(sb.home), "PATH": "relbin"}, safe_mode=True)
+            state.cwd = str(sb.work)
+            comp = CarapaceCompleter(state)
+
+            paths = comp.candidates("evil", "cat evil")
+            self.assertEqual(len(paths), 1)
+            self.assertNotIn("\x1b", paths[0])
+
+            cmds = comp.candidates("rogue", "rogue")
+            self.assertEqual(cmds, [])
+
 
 if __name__ == "__main__":
     unittest.main()
