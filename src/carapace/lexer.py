@@ -276,7 +276,7 @@ class Lexer:
                 tok = self._read_operator(op)
                 tokens.append(tok)
                 if op in ("<<", "<<-"):
-                    expect_delim_spec = (op == "<<-", tok.line, tok.col)
+                    expect_delim_spec = (op == "<<-", tok.line, tok.column)
                 continue
             word_tok = self._read_word()
             tokens.append(word_tok)

@@ -100,5 +100,32 @@ class TestLexerQuoting(unittest.TestCase):
             self.assertEqual(ctx.exception.column, 6)
 
 
+class TestLexerHereDocs(unittest.TestCase):
+    """Test here-document markers, quoted delimiters, tab stripping, and errors."""
+
+    def test_unquoted_heredoc_collects_body(self) -> None:
+        """Verify <<EOF collects body lines after the newline."""
+        src = "cat <<EOF\nhello\nworld\nEOF\n"
+        tokens = tokenize(src)
+        bodies = [t for t in tokens if t.kind == TokenKind.HEREDOC_BODY]
+        self.assertEqual(len(bodies), 1)
+        self.assertEqual(bodies[0].value, "hello\nworld\n")
+        self.assertFalse(bodies[0].quoted)
+
+    def test_quoted_delimiter_and_tab_stripping(self) -> None:
+        """Verify <<-'END' strips leading tabs and marks body as quoted."""
+        src = "cat <<-'END'\n\t\tindented\n\tEND\n"
+        tokens = tokenize(src)
+        bodies = [t for t in tokens if t.kind == TokenKind.HEREDOC_BODY]
+        self.assertEqual(len(bodies), 1)
+        self.assertEqual(bodies[0].value, "indented\n")
+        self.assertTrue(bodies[0].quoted)
+
+    def test_unterminated_heredoc_raises_lexer_error(self) -> None:
+        """Verify missing closing delimiter raises LexerError."""
+        with self.assertRaises(LexerError):
+            tokenize("cat <<EOF\nnever closed\n")
+
+
 if __name__ == "__main__":
     unittest.main()
