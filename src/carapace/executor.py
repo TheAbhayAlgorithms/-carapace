@@ -264,9 +264,23 @@ class Executor:
             try:
                 _restore_child_signals()
                 sub_state = self.state.clone_for_subshell()
-                sub_exec = Executor(sub_state, stderr=self.stderr)
-                code = sub_exec.execute(node.body)
+                if node.redirects:
+                    with SavedFds() as saved:
+                        apply_redirects(
+                            node.redirects,
+                            saved,
+                            noclobber=self._noclobber_enabled(),
+                            cwd=sub_state.cwd,
+                        )
+                        sub_exec = Executor(sub_state, stderr=self.stderr)
+                        code = sub_exec.execute(node.body)
+                else:
+                    sub_exec = Executor(sub_state, stderr=self.stderr)
+                    code = sub_exec.execute(node.body)
                 os._exit(code)
+            except RedirectError as exc:
+                print(f"carapace: {exc}", file=self.stderr)
+                os._exit(1)
             except BaseException:
                 os._exit(1)
         status = wait_for_child(pid)
