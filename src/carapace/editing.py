@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import os
 import readline
+import signal
 import sys
 from collections.abc import Callable
 from typing import TextIO
 
 from carapace.complete import CarapaceCompleter
 from carapace.history import HistoryStore
+from carapace.jobs import JOB_CONTROL_SIGNALS
 from carapace.variables import ShellState
 
 BRACKETED_PASTE_ENABLE = "\x1b[?2004h"
@@ -99,16 +102,19 @@ class ReadlineSession:
         input_fn: Callable[[str], str] = input,
     ) -> str:
         """Read one line using readline when attached to sys.stdin, else stream.readline()."""
-        if in_stream is sys.stdin and in_stream.isatty():
+        if in_stream is sys.stdin and in_stream.isatty() and os.environ.get("TERM", "") != "dumb":
             self.configure()
             out_stream.write(BRACKETED_PASTE_ENABLE)
             out_stream.flush()
+            saved_sigs = {sig: signal.getsignal(sig) for sig in JOB_CONTROL_SIGNALS}
             try:
                 line = input_fn(prompt)
                 return strip_bracketed_paste(line) + "\n"
             except EOFError:
                 return ""
             finally:
+                for sig, handler in saved_sigs.items():
+                    signal.signal(sig, handler)
                 out_stream.write(BRACKETED_PASTE_DISABLE)
                 out_stream.flush()
         out_stream.write(prompt)
