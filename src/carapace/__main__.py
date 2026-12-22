@@ -48,6 +48,16 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="COMMAND",
         help="Print tokens/parse/expansions for COMMAND without executing it.",
     )
+    parser.add_argument(
+        "script",
+        nargs="?",
+        help="Optional Carapace script file to execute.",
+    )
+    parser.add_argument(
+        "script_args",
+        nargs=argparse.REMAINDER,
+        help="Positional parameters passed to the script ($1, $2, ...).",
+    )
     return parser
 
 
@@ -74,6 +84,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (LexerError, ParseError) as exc:
             print(f"carapace: syntax error: {sanitize_display(str(exc))}", file=sys.stderr)
             return 2
+    if ns.script is not None:
+        script_path = str(ns.script)
+        state = ShellState(safe_mode=bool(ns.safe), shell_name=script_path)
+        state.positional = list(ns.script_args)
+        try:
+            with open(script_path, encoding="utf-8") as fh:
+                return run_repl(stdin=fh, executor=Executor(state=state))
+        except OSError as exc:
+            print(
+                f"carapace: {sanitize_display(script_path)}: "
+                f"{sanitize_display(exc.strerror or str(exc))}",
+                file=sys.stderr,
+            )
+            return 127 if isinstance(exc, FileNotFoundError) else 126
     state = ShellState(safe_mode=bool(ns.safe))
     return run_repl(executor=Executor(state=state))
 
