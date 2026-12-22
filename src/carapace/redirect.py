@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import fcntl
 import os
+from collections.abc import Sequence
+
+from carapace.ast import Redirect
+from carapace.display import sanitize_display
 
 
 class RedirectError(OSError):
@@ -49,3 +53,58 @@ class SavedFds:
     def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
         """Restore all saved file descriptors on exit."""
         self.restore()
+
+
+def _resolve_target(target: str, cwd: str | None) -> str:
+    """Resolve a redirection target path relative to cwd if not absolute."""
+    if cwd is not None and not os.path.isabs(target):
+        return os.path.join(cwd, target)
+    return target
+
+
+def _open_file_for_op(op: str, path: str, *, noclobber: bool) -> int:
+    """Open a redirection target file and return a new close-on-exec fd."""
+    if op == ">":
+        if noclobber and os.path.isfile(path):
+            raise RedirectError(
+                f"{sanitize_display(path)}: cannot overwrite existing file (noclobber)"
+            )
+        flags = os.O_WRONLY | os.O_CREAT | (os.O_EXCL if noclobber and not os.path.exists(path) else os.O_TRUNC)
+        return os.open(path, flags, 0o666)
+    if op == ">>":
+        return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o666)
+    if op == "<":
+        return os.open(path, os.O_RDONLY)
+    if op == "<>":
+        return os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+    raise RedirectError(f"unsupported redirection operator: {op}")
+
+
+def apply_redirects(
+    redirects: Sequence[Redirect],
+    saved: SavedFds,
+    *,
+    noclobber: bool = False,
+    cwd: str | None = None,
+) -> None:
+    """Apply AST redirections to the current process, recording originals in saved."""
+    for redir in redirects:
+        default_fd = 0 if redir.op in ("<", "<>", "<<", "<<-", "<&") else 1
+        target_fd = default_fd if redir.fd is None else redir.fd
+        if redir.op in (">", ">>", "<", "<>"):
+            path = _resolve_target(redir.target, cwd)
+            try:
+                opened = _open_file_for_op(redir.op, path, noclobber=noclobber)
+            except OSError as exc:
+                if isinstance(exc, RedirectError):
+                    raise
+                raise RedirectError(
+                    f"{sanitize_display(redir.target)}: {sanitize_display(exc.strerror or str(exc))}"
+                ) from exc
+            try:
+                saved.save(target_fd)
+                if opened != target_fd:
+                    os.dup2(opened, target_fd)
+            finally:
+                if opened != target_fd:
+                    os.close(opened)
