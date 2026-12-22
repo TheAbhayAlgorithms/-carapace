@@ -222,6 +222,8 @@ class Executor:
         self._errexit_eligible = False
         self._func_depth = 0
         self.max_function_depth = 100
+        self._running_traps: set[str] = set()
+        self._pending_traps: list[str] = []
 
     def wait_foreground_job(self, job: Job) -> int:
         """Give terminal to job, wait with WUNTRACED, and reclaim terminal."""
@@ -885,22 +887,66 @@ class Executor:
         self.state.last_status = 0
         return 0
 
+    def run_trap(self, key: str) -> None:
+        """Execute a registered trap action (EXIT, ERR, or signal name), preserving $?."""
+        action = self.state.traps.get(key)
+        if not action or key in self._running_traps:
+            return
+        saved_status = self.state.last_status
+        self._running_traps.add(key)
+        try:
+            tree = parse(action)
+            if tree.items:
+                self.execute(tree)
+        except (LexerError, ParseError) as exc:
+            print(f"carapace: trap: {sanitize_display(str(exc))}", file=self.stderr)
+        finally:
+            self._running_traps.discard(key)
+            self.state.last_status = saved_status
+
+    def install_signal_trap(self, key: str, action: str) -> None:
+        """Register an OS signal handler that queues key for safe trap execution."""
+        sig = getattr(signal, f"SIG{key}", None)
+        if not isinstance(sig, int):
+            return
+        if action == "-":
+            signal.signal(sig, signal.SIG_DFL)
+            return
+        if action == "":
+            signal.signal(sig, signal.SIG_IGN)
+            return
+
+        def _handler(_signum: int, _frame: object) -> None:
+            self._pending_traps.append(key)
+
+        signal.signal(sig, _handler)
+
+    def run_pending_traps(self) -> None:
+        """Execute any queued signal traps at a safe command boundary."""
+        while self._pending_traps:
+            key = self._pending_traps.pop(0)
+            self.run_trap(key)
+
     def execute(self, cmd_list: CommandList) -> int:
         """Execute a top-level CommandList and return the final exit status."""
         if "n" in self.state.options and not self.job_controller.interactive:
             return 0
         status = self.state.last_status
         for item in cmd_list.items:
+            self.run_pending_traps()
             if item.background:
                 status = self.execute_background(item.and_or)
             else:
                 self._errexit_eligible = True
                 status = self.execute_and_or(item.and_or)
                 if (
-                    "e" in self.state.options
-                    and not self._in_condition
+                    not self._in_condition
                     and self._errexit_eligible
                     and status != 0
                 ):
-                    raise ShellExit(status)
+                    if "ERR" in self.state.traps:
+                        self.run_trap("ERR")
+                    if "e" in self.state.options:
+                        raise ShellExit(status)
+        self.run_pending_traps()
         return status

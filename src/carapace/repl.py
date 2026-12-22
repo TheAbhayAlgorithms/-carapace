@@ -87,6 +87,7 @@ def run_repl(
             if buffer:
                 print("carapace: syntax error: unexpected EOF", file=err_stream)
                 exec_engine.state.last_status = 2
+            exec_engine.run_trap("EXIT")
             if interactive:
                 out_stream.write("\n")
                 out_stream.flush()
@@ -146,4 +147,6 @@ def run_repl(
             try:
                 exec_engine.execute(tree)
             except ShellExit as exc:
+                exec_engine.state.last_status = exc.code
+                exec_engine.run_trap("EXIT")
                 return exc.code
