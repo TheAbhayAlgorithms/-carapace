@@ -101,6 +101,33 @@ class TestBuiltinsEdgeCases(unittest.TestCase):
             ex.install_signal_trap("USR1", "")
             ex.install_signal_trap("USR1", "-")
 
+    def test_parameter_forms_control_and_executor_redirects(self) -> None:
+        """Exercise all parameter forms, control/misc error paths, and compound redirects."""
+        with Sandbox() as sb:
+            out, err = io.StringIO(), io.StringIO()
+            ex = Executor(ShellState(env={"HOME": str(sb.home), "V": "a.b.c"}), stdout=out, stderr=err)
+            ex.state.cwd = str(sb.work)
+
+            ex.execute(
+                parse(
+                    "echo ${#V}:${V#*.}:${V##*.}:${V%.*}:${V%%.*}\n"
+                    "U=; echo ${U-x}:${U:-y}:${U+z}:${U:+w}:${U=init}\n"
+                    "true && false || echo ok\n"
+                    "! false | true; set -o pipefail; ! true | false\n"
+                    "if true; then echo r1; fi > r1.txt\n"
+                    "for z in 1; do echo r2; done > r2.txt\n"
+                    "case k in k) echo r3;; esac > r3.txt\n"
+                    "while false; do echo w; done > r4.txt\n"
+                    "f_rec() { f_rec; }; f_rec\n"
+                    "help; history\n"
+                    "kill; kill -s TERM 999999; wait 999999\n"
+                    "source missing_src.sh\n"
+                )
+            )
+            self.assertIn("5:b.c:c:a.b:a", out.getvalue())
+            self.assertIn("ok", out.getvalue())
+            self.assertIn("maximum function recursion depth exceeded", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
