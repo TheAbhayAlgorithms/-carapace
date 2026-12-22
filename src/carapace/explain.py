@@ -20,6 +20,7 @@ from carapace.ast import (
 )
 from carapace.display import sanitize_display
 from carapace.expand import ExpansionError, expand_words
+from carapace.history import HistoryStore
 from carapace.lexer import tokenize
 from carapace.parser import Parser
 from carapace.tokens import Token
@@ -150,6 +151,13 @@ def format_jobs_plan(cmd_list: CommandList) -> str:
     return "\n".join(lines)
 
 
+def format_history_policy(text: str) -> str:
+    """Report whether interactive history would record or ignore text."""
+    ignored = HistoryStore().should_ignore(text)
+    status = "ignored (leading space, blank, or secret pattern)" if ignored else "recorded (0600 history)"
+    return f"History:\n  {status}"
+
+
 def explain_command(text: str, state: ShellState | None = None) -> str:
     """Tokenize, parse, and preview expansions without executing anything."""
     tokens = tokenize(text)
@@ -158,5 +166,6 @@ def explain_command(text: str, state: ShellState | None = None) -> str:
         f"{format_tokens(tokens)}\n\n"
         f"{format_ast(tree)}\n\n"
         f"{format_expansions(tree, state)}\n\n"
-        f"{format_jobs_plan(tree)}"
+        f"{format_jobs_plan(tree)}\n\n"
+        f"{format_history_policy(text)}"
     )
