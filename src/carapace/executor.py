@@ -563,9 +563,53 @@ class Executor:
         self.state.last_status = status
         return status
 
+    def _summarize_and_or(self, and_or: AndOrList) -> str:
+        """Return a short human-readable summary of an AndOrList for job listings."""
+        first_cmd = and_or.first.commands[0] if and_or.first.commands else None
+        if isinstance(first_cmd, SimpleCommand) and first_cmd.words:
+            summary = " ".join(first_cmd.words)
+        elif isinstance(first_cmd, Subshell):
+            summary = "(subshell)"
+        elif isinstance(first_cmd, Group):
+            summary = "{ ...; }"
+        else:
+            summary = "job"
+        if len(and_or.first.commands) > 1 or and_or.rest:
+            summary += " ..."
+        return summary
+
+    def execute_background(self, and_or: AndOrList) -> int:
+        """Launch an AndOrList asynchronously in its own process group and update $!."""
+        pid = os.fork()
+        if pid == 0:
+            try:
+                _restore_child_signals()
+                set_pgid_safe(0, os.getpid())
+                sub_state = self.state.clone_for_subshell()
+                sub_exec = Executor(sub_state, stderr=self.stderr, in_child=True)
+                os._exit(sub_exec.execute_and_or(and_or))
+            except BaseException:
+                os._exit(1)
+
+        set_pgid_safe(pid, pid)
+        job = self.job_table.add_job(
+            pid,
+            self._summarize_and_or(and_or),
+            [pid],
+            background=True,
+        )
+        self.state.last_bg_pid = pid
+        if self.job_controller.interactive:
+            print(f"[{job.job_id}] {job.pgid}", file=self.stderr)
+        self.state.last_status = 0
+        return 0
+
     def execute(self, cmd_list: CommandList) -> int:
         """Execute a top-level CommandList and return the final exit status."""
         status = self.state.last_status
         for item in cmd_list.items:
-            status = self.execute_and_or(item.and_or)
+            if item.background:
+                status = self.execute_background(item.and_or)
+            else:
+                status = self.execute_and_or(item.and_or)
         return status
