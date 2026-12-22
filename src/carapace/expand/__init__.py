@@ -131,6 +131,29 @@ def _expand_inner_text(
     return "".join(out)
 
 
+def expand_heredoc_body(
+    body: str,
+    state: ShellState,
+    *,
+    cmd_runner: CommandRunner | None = None,
+) -> str:
+    """Expand parameter, command, and arithmetic substitutions in an unquoted here-document."""
+    out: list[str] = []
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if ch == "\\" and i + 1 < len(body) and body[i + 1] in ("$", "\\"):
+            out.append(body[i + 1])
+            i += 2
+        elif ch == "$":
+            seg, i = _expand_dollar(body, i, state, quoted=True, cmd_runner=cmd_runner)
+            out.append(seg.text)
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
 def _expand_word_to_segments(
     word: str,
     state: ShellState,

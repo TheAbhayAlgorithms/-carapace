@@ -28,7 +28,7 @@ from carapace.builtins import (
     vars as _builtins_vars,  # noqa: F401
 )
 from carapace.display import sanitize_display
-from carapace.expand import ExpansionError, expand_scalar, expand_words
+from carapace.expand import ExpansionError, expand_heredoc_body, expand_scalar, expand_words
 from carapace.parser import ParseError, parse
 from carapace.redirect import RedirectError, SavedFds, apply_redirects
 from carapace.tokens import LexerError
@@ -203,6 +203,17 @@ class Executor:
                 if redir.op in ("<<", "<<-")
                 else expand_scalar(redir.target, self.state, cmd_runner=self._run_subshell_text)
             )
+            heredoc_body = redir.heredoc_body
+            if (
+                redir.op in ("<<", "<<-")
+                and not redir.heredoc_quoted
+                and heredoc_body is not None
+            ):
+                heredoc_body = expand_heredoc_body(
+                    heredoc_body,
+                    self.state,
+                    cmd_runner=self._run_subshell_text,
+                )
             expanded.append(
                 Redirect(
                     fd=redir.fd,
@@ -210,7 +221,7 @@ class Executor:
                     target=target,
                     line=redir.line,
                     column=redir.column,
-                    heredoc_body=redir.heredoc_body,
+                    heredoc_body=heredoc_body,
                     heredoc_quoted=redir.heredoc_quoted,
                 )
             )

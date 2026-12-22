@@ -67,6 +67,23 @@ class TestExpansionPipeline(unittest.TestCase):
             self.assertEqual(res.returncode, 0)
             self.assertEqual(res.stdout, "11\n*\none.log two.log\n")
 
+    def test_heredoc_expansion_unquoted_vs_quoted(self) -> None:
+        """Verify <<EOF expands parameter/arithmetic substitutions while <<'EOF' stays literal."""
+        with Sandbox() as sb:
+            res = sb.run_carapace(
+                stdin_data=(
+                    "X=world\n"
+                    "cat <<EOF\n"
+                    "hello $X $((1 + 2)) \\$X\n"
+                    "EOF\n"
+                    "cat <<'EOF'\n"
+                    "literal $X $((1 + 2))\n"
+                    "EOF\n"
+                )
+            )
+            self.assertEqual(res.returncode, 0)
+            self.assertEqual(res.stdout, "hello world 3 $X\nliteral $X $((1 + 2))\n")
+
 
 if __name__ == "__main__":
     unittest.main()
