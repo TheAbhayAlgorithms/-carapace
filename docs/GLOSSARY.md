@@ -88,3 +88,12 @@ New terms introduced in each phase are appended here in plain language.
 - **Reverse Search (`Ctrl-R`)**: Incrementally searching backward through saved command history in `readline`.
 - **Safe Prompt**: Rendering `PS1`/`PS2` escapes (`\u`, `\h`, `\w`, `\$`) through `sanitize_display()` without evaluating command substitutions (`$(...)`) by default.
 - **Tab Completion**: Automatically completing builtins, `PATH` executables, filesystem paths, and `$VAR` names when pressing `Tab`.
+
+## Phase 11: Scripting
+
+- **Compound Command**: A multi-word structured shell statement (`if`/`fi`, `while`/`done`, `until`/`done`, `for`/`done`, `case`/`esac`, `{ ...; }`, `( ... )`) that can carry trailing redirections.
+- **Dynamic Local Scoping (`local`)**: Saving and restoring a variable's previous value and export status when entering and exiting a shell function.
+- **`errexit` (`set -e`)**: Exiting the shell immediately when an eligible command returns a non-zero exit status (suppressed in `if`/`while`/`until` conditions, `&&`/`||` left-hand sides, and `!` pipelines).
+- **`nounset` (`set -u`)**: Treating references to unset variables (without `:-` / `-` / `+` / `?` modifiers) as an expansion error.
+- **`xtrace` (`set -x`)**: Printing each expanded command prefixed with `+ ` to `stderr` before execution.
+- **Trap (`EXIT` / `ERR`)**: A command string registered with `trap` to run automatically when the shell exits (`EXIT`), a command fails (`ERR`), or a signal arrives.

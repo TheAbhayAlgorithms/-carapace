@@ -5,7 +5,14 @@ from __future__ import annotations
 import os
 from collections.abc import Sequence
 
-from carapace.builtins import BuiltinContext, ShellExit, register_builtin
+from carapace.builtins import (
+    BuiltinContext,
+    FunctionReturn,
+    LoopBreak,
+    LoopContinue,
+    ShellExit,
+    register_builtin,
+)
 from carapace.display import sanitize_display
 from carapace.parser import ParseError, parse
 from carapace.safe import resolve_safe_path
@@ -87,6 +94,8 @@ def builtin_source(args: Sequence[str], ctx: BuiltinContext) -> int:
     try:
         tree = parse(content)
         return ctx.executor.execute(tree) if tree.items else 0
+    except FunctionReturn as ret:
+        return ret.code
     except (LexerError, ParseError) as exc:
         print(f"carapace: {sanitize_display(target)}: {sanitize_display(str(exc))}", file=ctx.stderr)
         return 2
@@ -117,9 +126,70 @@ def builtin_exec(args: Sequence[str], ctx: BuiltinContext) -> int:
     return 126
 
 
+def _parse_loop_levels(name: str, args: Sequence[str], ctx: BuiltinContext) -> int | None:
+    """Parse optional positive integer loop count for break/continue."""
+    if not args:
+        return 1
+    try:
+        n = int(args[0])
+    except ValueError:
+        print(f"carapace: {name}: {sanitize_display(args[0])}: numeric argument required", file=ctx.stderr)
+        return None
+    if n < 1:
+        print(f"carapace: {name}: {n}: loop count out of range", file=ctx.stderr)
+        return None
+    return n
+
+
+def builtin_break(args: Sequence[str], ctx: BuiltinContext) -> int:
+    """Exit N enclosing while/until/for loops."""
+    levels = _parse_loop_levels("break", args, ctx)
+    if levels is None:
+        return 1
+    raise LoopBreak(levels)
+
+
+def builtin_continue(args: Sequence[str], ctx: BuiltinContext) -> int:
+    """Continue to the next iteration of N enclosing loops."""
+    levels = _parse_loop_levels("continue", args, ctx)
+    if levels is None:
+        return 1
+    raise LoopContinue(levels)
+
+
+def builtin_return(args: Sequence[str], ctx: BuiltinContext) -> int:
+    """Return from a shell function or sourced script with status."""
+    if not args:
+        raise FunctionReturn(ctx.state.last_status)
+    try:
+        code = int(args[0]) & 0xFF
+    except ValueError:
+        print(f"carapace: return: {sanitize_display(args[0])}: numeric argument required", file=ctx.stderr)
+        raise FunctionReturn(2) from None
+    raise FunctionReturn(code)
+
+
+def builtin_local(args: Sequence[str], ctx: BuiltinContext) -> int:
+    """Declare local variables inside the active shell function."""
+    if not ctx.state.local_scopes:
+        print("carapace: local: can only be used in a function", file=ctx.stderr)
+        return 1
+    for arg in args:
+        if "=" in arg:
+            name, value = arg.split("=", 1)
+            ctx.state.declare_local(name, value)
+        else:
+            ctx.state.declare_local(arg)
+    return 0
+
+
 register_builtin("true", builtin_true)
 register_builtin("false", builtin_false)
 register_builtin("exit", builtin_exit, special=True)
+register_builtin("break", builtin_break, special=True)
+register_builtin("continue", builtin_continue, special=True)
+register_builtin("return", builtin_return, special=True)
+register_builtin("local", builtin_local)
 register_builtin("eval", builtin_eval, special=True)
 register_builtin(".", builtin_source, special=True)
 register_builtin("source", builtin_source)

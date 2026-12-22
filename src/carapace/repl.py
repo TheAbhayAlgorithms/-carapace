@@ -87,10 +87,15 @@ def run_repl(
             if buffer:
                 print("carapace: syntax error: unexpected EOF", file=err_stream)
                 exec_engine.state.last_status = 2
+            exec_engine.run_trap("EXIT")
             if interactive:
                 out_stream.write("\n")
                 out_stream.flush()
             return exec_engine.state.last_status
+
+        if "v" in exec_engine.state.options:
+            err_stream.write(sanitize_display(line, allow_newline=True, allow_tab=True))
+            err_stream.flush()
 
         buffer += line
         try:
@@ -106,8 +111,24 @@ def run_repl(
             buffer = ""
             continue
         except ParseError as exc:
+            msg = str(exc)
+            if any(
+                marker in msg
+                for marker in (
+                    "expected 'fi'",
+                    "expected 'done'",
+                    "expected 'esac'",
+                    "expected '}'",
+                    "expected ')'",
+                    "expected 'then'",
+                    "expected 'do'",
+                    "expected ';;'",
+                    "expected command after",
+                )
+            ):
+                continue
             print(
-                f"carapace: syntax error: {sanitize_display(str(exc))}",
+                f"carapace: syntax error: {sanitize_display(msg)}",
                 file=err_stream,
             )
             exec_engine.state.last_status = 2
@@ -126,4 +147,6 @@ def run_repl(
             try:
                 exec_engine.execute(tree)
             except ShellExit as exc:
+                exec_engine.state.last_status = exc.code
+                exec_engine.run_trap("EXIT")
                 return exc.code

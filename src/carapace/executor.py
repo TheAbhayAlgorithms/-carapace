@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import signal
 import sys
@@ -10,15 +11,29 @@ from typing import TextIO
 
 from carapace.ast import (
     AndOrList,
+    CaseClause,
     CommandList,
     CommandNode,
+    ForClause,
+    FunctionDef,
     Group,
+    IfClause,
     Pipeline,
     Redirect,
     SimpleCommand,
     Subshell,
+    UntilClause,
+    WhileClause,
 )
-from carapace.builtins import BuiltinContext, lookup_builtin
+from carapace.builtins import (
+    BuiltinContext,
+    FunctionReturn,
+    LoopBreak,
+    LoopContinue,
+    ShellExit,
+    is_special_builtin,
+    lookup_builtin,
+)
 from carapace.builtins import (
     control as _builtins_control,  # noqa: F401
     env_misc as _builtins_env_misc,  # noqa: F401
@@ -203,6 +218,12 @@ class Executor:
         self.job_controller = job_controller if job_controller is not None else JobController()
         self.history_store = history_store if history_store is not None else HistoryStore()
         self._in_child = in_child
+        self._in_condition = False
+        self._errexit_eligible = False
+        self._func_depth = 0
+        self.max_function_depth = 100
+        self._running_traps: set[str] = set()
+        self._pending_traps: list[str] = []
 
     def wait_foreground_job(self, job: Job) -> int:
         """Give terminal to job, wait with WUNTRACED, and reclaim terminal."""
@@ -297,6 +318,8 @@ class Executor:
         except ExpansionError as exc:
             print(f"carapace: {sanitize_display(str(exc))}", file=self.stderr)
             self.state.last_status = 1
+            if "u" in self.state.options and "unbound variable" in str(exc) and not self.job_controller.interactive:
+                raise ShellExit(1) from None
             return 1
 
         if not words:
@@ -326,30 +349,21 @@ class Executor:
             self.state.last_status = 0
             return 0
 
+        if "x" in self.state.options:
+            trace_parts = [f"{name}={val}" for name, val in assignments] + list(words)
+            print(f"+ {sanitize_display(' '.join(trace_parts))}", file=self.stderr)
+
         exe_name = words[0]
         builtin_fn = lookup_builtin(exe_name)
+        if builtin_fn is not None and is_special_builtin(exe_name):
+            return self._invoke_builtin(builtin_fn, words[1:], redirects)
+
+        func_body = self.state.functions.get(exe_name)
+        if isinstance(func_body, (Group, Subshell, IfClause, WhileClause, UntilClause, ForClause, CaseClause, SimpleCommand)):
+            return self.call_function(exe_name, func_body, words[1:], redirects)
+
         if builtin_fn is not None:
-            try:
-                with SavedFds() as saved:
-                    apply_redirects(
-                        redirects,
-                        saved,
-                        noclobber=self._noclobber_enabled(),
-                        cwd=self.state.cwd,
-                    )
-                    ctx = BuiltinContext(
-                        state=self.state,
-                        stdin=self.stdin,
-                        stdout=self.stdout,
-                        stderr=self.stderr,
-                        executor=self,
-                    )
-                    status = builtin_fn(words[1:], ctx)
-            except RedirectError as exc:
-                print(f"carapace: {exc}", file=self.stderr)
-                status = 1
-            self.state.last_status = status
-            return status
+            return self._invoke_builtin(builtin_fn, words[1:], redirects)
 
         exe_path, err_status = resolve_executable(exe_name, self.state, stderr=self.stderr)
         if exe_path is None:
@@ -425,28 +439,282 @@ class Executor:
         self.state.last_status = status
         return status
 
+    def _run_with_redirects(
+        self,
+        redirects: list[Redirect],
+        body: CommandList,
+    ) -> int:
+        """Execute body with optional compound-command redirections applied."""
+        if not redirects:
+            return self.execute(body)
+        try:
+            expanded_redirs = self._expand_redirects(redirects)
+            with SavedFds() as saved:
+                apply_redirects(
+                    expanded_redirs,
+                    saved,
+                    noclobber=self._noclobber_enabled(),
+                    cwd=self.state.cwd,
+                )
+                return self.execute(body)
+        except (RedirectError, ExpansionError) as exc:
+            print(f"carapace: {sanitize_display(str(exc))}", file=self.stderr)
+            self.state.last_status = 1
+            return 1
+
+    def _eval_condition(self, cond: CommandList) -> int:
+        """Evaluate a loop/if condition with errexit temporarily suppressed."""
+        prev = self._in_condition
+        self._in_condition = True
+        try:
+            return self.execute(cond)
+        finally:
+            self._in_condition = prev
+
+    def execute_if(self, node: IfClause) -> int:
+        """Execute an IfClause (if/elif/else/fi) and return the taken branch's status."""
+        def _run_branches() -> int:
+            for cond, body in node.branches:
+                if self._eval_condition(cond) == 0:
+                    return self.execute(body)
+            if node.else_body is not None:
+                return self.execute(node.else_body)
+            self.state.last_status = 0
+            return 0
+
+        if not node.redirects:
+            return _run_branches()
+        try:
+            expanded_redirs = self._expand_redirects(node.redirects)
+            with SavedFds() as saved:
+                apply_redirects(
+                    expanded_redirs,
+                    saved,
+                    noclobber=self._noclobber_enabled(),
+                    cwd=self.state.cwd,
+                )
+                return _run_branches()
+        except (RedirectError, ExpansionError) as exc:
+            print(f"carapace: {sanitize_display(str(exc))}", file=self.stderr)
+            self.state.last_status = 1
+            return 1
+
+    def _run_loop_with_redirects(
+        self,
+        redirects: list[Redirect],
+        runner: object,
+    ) -> int:
+        """Apply optional loop redirections around a loop runner callable."""
+        if not redirects:
+            return runner()  # type: ignore[operator]
+        try:
+            expanded_redirs = self._expand_redirects(redirects)
+            with SavedFds() as saved:
+                apply_redirects(
+                    expanded_redirs,
+                    saved,
+                    noclobber=self._noclobber_enabled(),
+                    cwd=self.state.cwd,
+                )
+                return runner()  # type: ignore[operator]
+        except (RedirectError, ExpansionError) as exc:
+            print(f"carapace: {sanitize_display(str(exc))}", file=self.stderr)
+            self.state.last_status = 1
+            return 1
+
+    def execute_while_until(self, node: WhileClause | UntilClause) -> int:
+        """Execute a WhileClause (until=False) or UntilClause (until=True)."""
+        is_until = isinstance(node, UntilClause)
+
+        def _run() -> int:
+            status = 0
+            while True:
+                cond_status = self._eval_condition(node.condition)
+                should_run = (cond_status != 0) if is_until else (cond_status == 0)
+                if not should_run:
+                    break
+                try:
+                    status = self.execute(node.body)
+                except LoopContinue as cont:
+                    if cont.levels > 1:
+                        raise LoopContinue(cont.levels - 1) from None
+                    status = 0
+                    continue
+                except LoopBreak as brk:
+                    if brk.levels > 1:
+                        raise LoopBreak(brk.levels - 1) from None
+                    status = 0
+                    break
+            self.state.last_status = status
+            return status
+
+        return self._run_loop_with_redirects(node.redirects, _run)
+
+    def execute_for(self, node: ForClause) -> int:
+        """Execute a ForClause (for name [in words...] do body done)."""
+        def _run() -> int:
+            if node.words is None:
+                items = list(self.state.positional)
+            else:
+                try:
+                    items, warns = expand_words(
+                        node.words,
+                        self.state,
+                        cmd_runner=self._run_subshell_text,
+                    )
+                    for warn in warns:
+                        print(warn, file=self.stderr)
+                except ExpansionError as exc:
+                    print(f"carapace: {sanitize_display(str(exc))}", file=self.stderr)
+                    self.state.last_status = 1
+                    return 1
+
+            status = 0
+            for val in items:
+                self.state.set_var(node.name, val)
+                try:
+                    status = self.execute(node.body)
+                except LoopContinue as cont:
+                    if cont.levels > 1:
+                        raise LoopContinue(cont.levels - 1) from None
+                    status = 0
+                    continue
+                except LoopBreak as brk:
+                    if brk.levels > 1:
+                        raise LoopBreak(brk.levels - 1) from None
+                    status = 0
+                    break
+            self.state.last_status = status
+            return status
+
+        return self._run_loop_with_redirects(node.redirects, _run)
+
+    def execute_case(self, node: CaseClause) -> int:
+        """Execute a CaseClause (case word in ... esac) using fnmatch pattern matching."""
+        def _run() -> int:
+            try:
+                word_val = expand_scalar(
+                    node.word,
+                    self.state,
+                    cmd_runner=self._run_subshell_text,
+                )
+            except ExpansionError as exc:
+                print(f"carapace: {sanitize_display(str(exc))}", file=self.stderr)
+                self.state.last_status = 1
+                return 1
+
+            for item in node.items:
+                for raw_pat in item.patterns:
+                    try:
+                        pat_val = expand_scalar(
+                            raw_pat,
+                            self.state,
+                            cmd_runner=self._run_subshell_text,
+                        )
+                    except ExpansionError as exc:
+                        print(f"carapace: {sanitize_display(str(exc))}", file=self.stderr)
+                        self.state.last_status = 1
+                        return 1
+                    if fnmatch.fnmatchcase(word_val, pat_val):
+                        return self.execute(item.body)
+            self.state.last_status = 0
+            return 0
+
+        return self._run_loop_with_redirects(node.redirects, _run)
+
+    def _invoke_builtin(
+        self,
+        builtin_fn: object,
+        args: Sequence[str],
+        redirects: list[Redirect],
+    ) -> int:
+        """Invoke a builtin with redirections applied."""
+        try:
+            with SavedFds() as saved:
+                apply_redirects(
+                    redirects,
+                    saved,
+                    noclobber=self._noclobber_enabled(),
+                    cwd=self.state.cwd,
+                )
+                ctx = BuiltinContext(
+                    state=self.state,
+                    stdin=self.stdin,
+                    stdout=self.stdout,
+                    stderr=self.stderr,
+                    executor=self,
+                )
+                status = builtin_fn(args, ctx)  # type: ignore[operator]
+        except RedirectError as exc:
+            print(f"carapace: {exc}", file=self.stderr)
+            status = 1
+        self.state.last_status = status
+        return status
+
+    def call_function(
+        self,
+        name: str,
+        body: CommandNode,
+        args: Sequence[str],
+        redirects: list[Redirect],
+    ) -> int:
+        """Invoke a shell function with local scoping, positional params, and recursion limit."""
+        if self._func_depth >= self.max_function_depth:
+            print(
+                f"carapace: {sanitize_display(name)}: maximum function recursion depth exceeded",
+                file=self.stderr,
+            )
+            self.state.last_status = 1
+            return 1
+
+        old_pos = list(self.state.positional)
+        self.state.positional = list(args)
+        self.state.push_local_scope()
+        self._func_depth += 1
+        try:
+            if not redirects:
+                status = self.execute_node(body)
+            else:
+                with SavedFds() as saved:
+                    apply_redirects(
+                        redirects,
+                        saved,
+                        noclobber=self._noclobber_enabled(),
+                        cwd=self.state.cwd,
+                    )
+                    status = self.execute_node(body)
+        except FunctionReturn as ret:
+            status = ret.code
+        except RedirectError as exc:
+            print(f"carapace: {exc}", file=self.stderr)
+            status = 1
+        finally:
+            self._func_depth -= 1
+            self.state.pop_local_scope()
+            self.state.positional = old_pos
+        self.state.last_status = status
+        return status
+
     def execute_node(self, node: CommandNode) -> int:
         """Execute a single AST CommandNode."""
         if isinstance(node, SimpleCommand):
             return self.execute_simple_command(node)
         if isinstance(node, Group):
-            if not node.redirects:
-                return self.execute(node.body)
-            try:
-                with SavedFds() as saved:
-                    apply_redirects(
-                        node.redirects,
-                        saved,
-                        noclobber=self._noclobber_enabled(),
-                        cwd=self.state.cwd,
-                    )
-                    return self.execute(node.body)
-            except RedirectError as exc:
-                print(f"carapace: {exc}", file=self.stderr)
-                self.state.last_status = 1
-                return 1
+            return self._run_with_redirects(node.redirects, node.body)
         if isinstance(node, Subshell):
             return self.execute_subshell(node)
+        if isinstance(node, IfClause):
+            return self.execute_if(node)
+        if isinstance(node, (WhileClause, UntilClause)):
+            return self.execute_while_until(node)
+        if isinstance(node, ForClause):
+            return self.execute_for(node)
+        if isinstance(node, CaseClause):
+            return self.execute_case(node)
+        if isinstance(node, FunctionDef):
+            self.state.functions[node.name] = node.body
+            self.state.last_status = 0
+            return 0
         raise NotImplementedError(f"Execution for {type(node).__name__} not yet implemented")
 
     def _run_pipeline_stage_child(self, node: CommandNode) -> int:
@@ -552,18 +820,29 @@ class Executor:
 
         if pipe.negated:
             status = 1 if status == 0 else 0
+            self._errexit_eligible = False
+        else:
+            self._errexit_eligible = True
         self.state.last_status = status
         return status
 
     def execute_and_or(self, and_or: AndOrList) -> int:
         """Execute an AndOrList with short-circuit && and || semantics."""
         status = self.execute_pipeline(and_or.first)
+        if not and_or.rest:
+            return status
+        last_ran = True
         for op, pipe in and_or.rest:
             if op == "&&" and status != 0:
+                last_ran = False
                 continue
             if op == "||" and status == 0:
+                last_ran = False
                 continue
+            last_ran = True
             status = self.execute_pipeline(pipe)
+        if not last_ran:
+            self._errexit_eligible = False
         self.state.last_status = status
         return status
 
@@ -608,12 +887,66 @@ class Executor:
         self.state.last_status = 0
         return 0
 
+    def run_trap(self, key: str) -> None:
+        """Execute a registered trap action (EXIT, ERR, or signal name), preserving $?."""
+        action = self.state.traps.get(key)
+        if not action or key in self._running_traps:
+            return
+        saved_status = self.state.last_status
+        self._running_traps.add(key)
+        try:
+            tree = parse(action)
+            if tree.items:
+                self.execute(tree)
+        except (LexerError, ParseError) as exc:
+            print(f"carapace: trap: {sanitize_display(str(exc))}", file=self.stderr)
+        finally:
+            self._running_traps.discard(key)
+            self.state.last_status = saved_status
+
+    def install_signal_trap(self, key: str, action: str) -> None:
+        """Register an OS signal handler that queues key for safe trap execution."""
+        sig = getattr(signal, f"SIG{key}", None)
+        if not isinstance(sig, int):
+            return
+        if action == "-":
+            signal.signal(sig, signal.SIG_DFL)
+            return
+        if action == "":
+            signal.signal(sig, signal.SIG_IGN)
+            return
+
+        def _handler(_signum: int, _frame: object) -> None:
+            self._pending_traps.append(key)
+
+        signal.signal(sig, _handler)
+
+    def run_pending_traps(self) -> None:
+        """Execute any queued signal traps at a safe command boundary."""
+        while self._pending_traps:
+            key = self._pending_traps.pop(0)
+            self.run_trap(key)
+
     def execute(self, cmd_list: CommandList) -> int:
         """Execute a top-level CommandList and return the final exit status."""
+        if "n" in self.state.options and not self.job_controller.interactive:
+            return 0
         status = self.state.last_status
         for item in cmd_list.items:
+            self.run_pending_traps()
             if item.background:
                 status = self.execute_background(item.and_or)
             else:
+                self._errexit_eligible = True
                 status = self.execute_and_or(item.and_or)
+                if (
+                    not self._in_condition
+                    and self._errexit_eligible
+                    and status != 0
+                ):
+                    if "ERR" in self.state.traps:
+                        self.run_trap("ERR")
+                    if "e" in self.state.options:
+                        raise ShellExit(status)
+        self.run_pending_traps()
         return status

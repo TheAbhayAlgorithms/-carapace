@@ -102,12 +102,15 @@ def builtin_trap(args: Sequence[str], ctx: BuiltinContext) -> int:
         ctx.state.traps.pop(args[0].upper(), None)
         return 0
     action = args[0]
+    install_fn = getattr(ctx.executor, "install_signal_trap", None)
     for sig in args[1:]:
         key = sig.upper().removeprefix("SIG")
         if action == "-":
             ctx.state.traps.pop(key, None)
         else:
             ctx.state.traps[key] = action
+        if install_fn is not None and key not in ("EXIT", "ERR"):
+            install_fn(key, action)
     return 0
 
 
